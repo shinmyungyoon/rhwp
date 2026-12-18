@@ -4,6 +4,14 @@
 //! opt-in direct backend records PageLayerTree replay into a Skia PDF canvas.
 //! Both backends support single and multiple pages and are native-only.
 
+// 같은 판정 소스를 각 usvg 버전이 실제 선택한 face에 적용한다.
+use usvg as style_usvg;
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
+pub(crate) use super::pdf_outline::PdfHeadingTags;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use super::pdf_outline::PdfOutlineEntry;
+
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "pdf_synthetic_bold.rs"]
 mod synthetic_bold;
@@ -77,342 +85,1402 @@ impl Default for DirectPdfExportOptions {
     }
 }
 
+/// Limits for static direct-PDF inspection. Values are clamped to the documented
+/// hard bounds, including zero (which becomes one).
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DirectPdfPreflightLimits {
+    /// Stored issues: 1..=4096, default 256.
+    pub max_issues: usize,
+    /// Visited pages, layer nodes, and paint operations combined:
+    /// 1..=1_000_000, default 100_000.
+    pub max_work_items: usize,
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
+impl Default for DirectPdfPreflightLimits {
+    fn default() -> Self {
+        Self {
+            max_issues: 256,
+            max_work_items: 100_000,
+        }
+    }
+}
+
+/// Stable static rejection codes. Callers must not classify human messages.
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DirectPdfPreflightReason {
+    EmptyDocument,
+    InvalidRasterDpi,
+    InvalidPageWidth,
+    InvalidPageHeight,
+    PageWidthTooLarge,
+    PageHeightTooLarge,
+    InvalidLayerBounds,
+    InvalidClipBounds,
+    InvalidPaintBounds,
+    InvalidTextClipPath,
+    UnsupportedLineStyle,
+    InvalidStrokeWidth,
+    InvalidArrowSize,
+    InvalidArrowGeometry,
+    InvalidConnectorShaft,
+    UnsupportedArrowTangent,
+    InvalidRotation,
+    UnsupportedGradientType,
+    GradientColorCountOutOfRange,
+    InvalidGradientStops,
+    InvalidGradientBounds,
+    InvalidExpandedGradientStops,
+    InvalidGradientAxis,
+    InvalidRadialGradientCenter,
+    InvalidRadialGradientCircle,
+    UnsupportedPatternFill,
+    UnsupportedShapeShadow,
+    InvalidOpacity,
+    UnsupportedImageFormat,
+    InvalidImagePayload,
+    InvalidBackgroundBorderWidth,
+    UnsupportedBlackWhiteAdjustment,
+    UnsupportedImageWatermark,
+    UnsupportedPattern8x8,
+    InvalidLineGeometry,
+    InvalidCornerRadius,
+    InvalidPathGeometry,
+    InvalidConnectorEndpoints,
+    InvalidTextGeometry,
+    InvalidFootnoteFontSize,
+    InvalidEquationGeometry,
+}
+
+/// Zero-based location in the supplied page selection. Node indices count a
+/// depth-first pre-order traversal; operation indices count all ops on a page.
+/// Document/option issues have no page, page issues no node, and layer/clip
+/// issues no operation. `operation` names the PaintOp rather than message text.
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DirectPdfPreflightLocation {
+    pub page_index: Option<usize>,
+    pub node_index: Option<usize>,
+    pub op_index: Option<usize>,
+    pub operation: Option<&'static str>,
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectPdfPreflightIssue {
+    pub location: DirectPdfPreflightLocation,
+    pub reason: DirectPdfPreflightReason,
+    /// The existing export diagnostic, retained for display and compatibility.
+    pub message: String,
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirectPdfPreflightLimit {
+    Issues,
+    WorkItems,
+}
+
+/// A bounded static inspection, not a font/resource or successful-replay proof.
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectPdfPreflightReport {
+    pub issues: Vec<DirectPdfPreflightIssue>,
+    /// True only when inspection stopped before completing the input. Reaching
+    /// exactly the issue limit without another issue does not truncate a report.
+    pub truncated: bool,
+    pub limit_reached: Option<DirectPdfPreflightLimit>,
+    pub work_items_checked: usize,
+    /// Effective limits after applying the hard bounds.
+    pub limits: DirectPdfPreflightLimits,
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
+impl DirectPdfPreflightReport {
+    /// True means all static checks completed without rejection. It does not
+    /// promise image decoding, exact fonts, text-alternative preparation, or PDF
+    /// recording. Export continues to fail closed on those runtime failures.
+    pub fn is_admitted(&self) -> bool {
+        self.issues.is_empty() && !self.truncated
+    }
+}
+
+/// Inspect the static direct-PDF subset without creating fonts or a PDF canvas.
+///
+/// Pages follow selection order, nodes depth-first pre-order, ops source order,
+/// and checks the same order as export. Each reason occurs at most once at one
+/// location; equal reasons at distinct locations are retained. Independent
+/// invalid fields on one op are all reported. Derived geometry is checked only
+/// after its prerequisite fields pass. Image formats are inspected, but encoded
+/// images are decoded only by export. A bounded report cannot guarantee that
+/// font/resource preparation or actual strict replay will succeed.
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
+pub fn preflight_direct_pdf(
+    layer_trees: &[crate::paint::PageLayerTree],
+    options: &DirectPdfExportOptions,
+    limits: DirectPdfPreflightLimits,
+) -> DirectPdfPreflightReport {
+    match preflight_direct_pdf_pages(layer_trees.len(), options, limits, |index| {
+        Ok::<_, std::convert::Infallible>(&layer_trees[index])
+    }) {
+        Ok(report) => report,
+        Err(never) => match never {},
+    }
+}
+
+/// Inspect source pages on demand, in selection order. The loader is called
+/// only after the next page fits the shared work budget.
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
+pub fn preflight_direct_pdf_pages<T: std::borrow::Borrow<crate::paint::PageLayerTree>, E>(
+    page_count: usize,
+    options: &DirectPdfExportOptions,
+    limits: DirectPdfPreflightLimits,
+    load_page: impl FnMut(usize) -> Result<T, E>,
+) -> Result<DirectPdfPreflightReport, E> {
+    direct_pdf_validation::preflight(page_count, options, limits, load_page)
+}
+
+/// The phase that stopped a direct PDF export.
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DirectPdfFailureStage {
+    Input,
+    LayerTree,
+    Preflight,
+    Decode,
+    Replay,
+    Output,
+}
+
+/// Direct PDF failure. `source_page` and `selection_index` are both zero-based.
+/// A suggested backend is an explicit retry option, never an attempted fallback.
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectPdfFailure {
+    pub backend: &'static str,
+    pub stage: DirectPdfFailureStage,
+    pub source_page: Option<u32>,
+    pub selection_index: Option<usize>,
+    pub reason: Option<DirectPdfPreflightReason>,
+    pub suggested_backend: Option<&'static str>,
+    pub message: String,
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
+impl DirectPdfFailure {
+    pub(crate) fn new(stage: DirectPdfFailureStage, message: impl Into<String>) -> Self {
+        Self {
+            backend: PdfBackend::DirectLayer.as_str(),
+            stage,
+            source_page: None,
+            selection_index: None,
+            reason: None,
+            suggested_backend: None,
+            message: message.into(),
+        }
+    }
+
+    pub(crate) fn with_page(mut self, selection_index: usize, source_page: Option<u32>) -> Self {
+        self.selection_index = Some(selection_index);
+        self.source_page = source_page;
+        self
+    }
+
+    fn rejected(reason: DirectPdfPreflightReason, message: String) -> Self {
+        let stage = if reason == DirectPdfPreflightReason::InvalidImagePayload {
+            DirectPdfFailureStage::Decode
+        } else {
+            DirectPdfFailureStage::Preflight
+        };
+        let mut failure = Self::new(stage, message);
+        failure.reason = Some(reason);
+        if matches!(
+            reason,
+            DirectPdfPreflightReason::UnsupportedImageFormat
+                | DirectPdfPreflightReason::UnsupportedLineStyle
+                | DirectPdfPreflightReason::UnsupportedImageWatermark
+                | DirectPdfPreflightReason::UnsupportedBlackWhiteAdjustment
+                | DirectPdfPreflightReason::UnsupportedPattern8x8
+        ) {
+            failure.suggested_backend = Some(PdfBackend::CompatibilitySvg.as_str());
+        }
+        failure
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
+impl std::fmt::Display for DirectPdfFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(source_page) = self.source_page {
+            write!(f, "direct PDF 원본 {}쪽: ", u64::from(source_page) + 1)?;
+        }
+        f.write_str(&self.message)
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
+impl std::error::Error for DirectPdfFailure {}
+
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
 fn validate_direct_pdf_tree(
     tree: &crate::paint::PageLayerTree,
     page_index: usize,
-) -> Result<(), String> {
+) -> Result<(), DirectPdfPreflightIssue> {
+    let mut inspection = direct_pdf_validation::Inspection::first_error();
+    direct_pdf_validation::validate_tree(tree, page_index, &mut inspection);
+    match inspection.report.issues.into_iter().next() {
+        Some(issue) => Err(issue),
+        None => Ok(()),
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
+mod direct_pdf_validation {
+    use super::{
+        DirectPdfExportOptions, DirectPdfPreflightIssue, DirectPdfPreflightLimit,
+        DirectPdfPreflightLimits, DirectPdfPreflightLocation, DirectPdfPreflightReason as Reason,
+        DirectPdfPreflightReport,
+    };
     use crate::model::image::ImageEffect;
-    use crate::paint::{LayerNode, LayerNodeKind, PaintOp};
-    use crate::renderer::render_tree::{BoundingBox, ShapeTransform};
-    use crate::renderer::{ArrowStyle, LineRenderType, PathCommand, ShapeStyle};
+    use crate::paint::{LayerNodeKind, PageLayerTree, PaintOp};
+    use crate::renderer::render_tree::{BoundingBox, PathNode, ShapeTransform};
+    use crate::renderer::{
+        ArrowStyle, GradientFillInfo, LineRenderType, LineStyle, PathCommand, ShapeStyle,
+        StrokeDash,
+    };
+
+    pub(super) const CSS_PX_TO_PDF_POINT: f64 = 72.0 / 96.0;
+    const MAX_PDF_PAGE_DIMENSION_POINTS: f64 = 14_400.0;
+
+    pub(super) struct Failure {
+        pub(super) reason: Reason,
+        pub(super) message: String,
+    }
+
+    fn failure(reason: Reason, message: String) -> Failure {
+        Failure { reason, message }
+    }
+
+    pub(super) struct Inspection {
+        pub(super) report: DirectPdfPreflightReport,
+        location: DirectPdfPreflightLocation,
+        location_start: usize,
+        first_error: bool,
+        stopped: bool,
+    }
+
+    impl Inspection {
+        fn new(limits: DirectPdfPreflightLimits) -> Self {
+            Self {
+                report: DirectPdfPreflightReport {
+                    issues: Vec::new(),
+                    truncated: false,
+                    limit_reached: None,
+                    work_items_checked: 0,
+                    limits: DirectPdfPreflightLimits {
+                        max_issues: limits.max_issues.clamp(1, 4096),
+                        max_work_items: limits.max_work_items.clamp(1, 1_000_000),
+                    },
+                },
+                location: DirectPdfPreflightLocation::default(),
+                location_start: 0,
+                first_error: false,
+                stopped: false,
+            }
+        }
+
+        pub(super) fn first_error() -> Self {
+            let mut result = Self::new(DirectPdfPreflightLimits::default());
+            result.first_error = true;
+            result
+        }
+
+        fn locate(&mut self, location: DirectPdfPreflightLocation) {
+            self.location = location;
+            self.location_start = self.report.issues.len();
+        }
+
+        fn begin_item(&mut self) -> bool {
+            if self.stopped {
+                return false;
+            }
+            if !self.first_error
+                && self.report.work_items_checked == self.report.limits.max_work_items
+            {
+                self.truncate(DirectPdfPreflightLimit::WorkItems);
+                return false;
+            }
+            self.report.work_items_checked = self.report.work_items_checked.saturating_add(1);
+            true
+        }
+
+        fn truncate(&mut self, limit: DirectPdfPreflightLimit) {
+            self.report.truncated = true;
+            self.report.limit_reached = Some(limit);
+            self.stopped = true;
+        }
+
+        fn reject(&mut self, failure: Failure) {
+            if self.stopped
+                || self.report.issues[self.location_start..]
+                    .iter()
+                    .any(|issue| issue.reason == failure.reason)
+            {
+                return;
+            }
+            if self.report.issues.len() == self.report.limits.max_issues {
+                self.truncate(DirectPdfPreflightLimit::Issues);
+                return;
+            }
+            self.report.issues.push(DirectPdfPreflightIssue {
+                location: self.location,
+                reason: failure.reason,
+                message: failure.message,
+            });
+            if self.first_error {
+                self.stopped = true;
+            }
+        }
+
+        fn check(&mut self, result: Result<(), Failure>) -> bool {
+            match result {
+                Ok(()) => true,
+                Err(error) => {
+                    self.reject(error);
+                    false
+                }
+            }
+        }
+    }
 
     fn is_valid_skia_scalar(value: f64) -> bool {
         value.is_finite() && value.abs() <= f32::MAX as f64
     }
 
-    fn validate_bbox(bbox: BoundingBox, page_index: usize, context: &str) -> Result<(), String> {
+    fn same_skia_point(left: (f64, f64), right: (f64, f64)) -> bool {
+        (left.0 as f32, left.1 as f32) == (right.0 as f32, right.1 as f32)
+    }
+
+    fn valid_path_commands(commands: &[PathCommand]) -> bool {
+        commands.iter().all(|command| match *command {
+            PathCommand::MoveTo(x, y) | PathCommand::LineTo(x, y) => {
+                is_valid_skia_scalar(x) && is_valid_skia_scalar(y)
+            }
+            PathCommand::CurveTo(x1, y1, x2, y2, x, y) => [x1, y1, x2, y2, x, y]
+                .iter()
+                .all(|value| is_valid_skia_scalar(*value)),
+            PathCommand::ArcTo(rx, ry, rotation, _, _, x, y) => [rx, ry, rotation, x, y]
+                .iter()
+                .all(|value| is_valid_skia_scalar(*value)),
+            PathCommand::ClosePath => true,
+        })
+    }
+
+    fn validate_bbox(
+        bbox: BoundingBox,
+        page_index: usize,
+        context: &str,
+        reason: Reason,
+    ) -> Result<(), Failure> {
         if [bbox.x, bbox.y, bbox.width, bbox.height]
             .iter()
             .any(|value| !is_valid_skia_scalar(*value))
             || bbox.width < 0.0
             || bbox.height < 0.0
         {
-            return Err(format!(
-                "direct PDF page {} has invalid {context} bounds",
-                page_index + 1
+            return Err(failure(
+                reason,
+                format!(
+                    "direct PDF page {} has invalid {context} bounds",
+                    page_index + 1
+                ),
             ));
         }
         Ok(())
     }
 
-    fn unsupported(page_index: usize, op: &str, detail: &str) -> String {
-        format!(
+    fn unsupported(page_index: usize, op: &str, reason: Reason, detail: &str) -> Failure {
+        failure(reason, format!(
             "direct PDF page {} cannot replay {op} without visual loss: {detail}; use the svg backend",
             page_index + 1
-        )
+        ))
+    }
+
+    fn validate_line_style(
+        style: &LineStyle,
+        can_replay_parallel_lines: bool,
+        page_index: usize,
+        op: &str,
+        inspection: &mut Inspection,
+    ) -> bool {
+        let mut valid = true;
+        // Skia replays straight parallel strokes as vectors. Connector paths,
+        // dashed shafts and shadows have separate replay contracts. Straight
+        // arrow heads are replayed at the original endpoints after the shaft.
+        let solid_parallel_line = can_replay_parallel_lines
+            && style.width > 0.0
+            && style.dash == StrokeDash::Solid
+            && style.dash_pattern.is_none();
+        if style.shadow.is_some()
+            || (style.line_type != LineRenderType::Single && !solid_parallel_line)
+        {
+            inspection.reject(unsupported(
+                page_index,
+                op,
+                Reason::UnsupportedLineStyle,
+                "multi-line or shadow style",
+            ));
+            valid = false;
+        }
+        if !is_valid_skia_scalar(style.width) || style.width < 0.0 {
+            inspection.reject(failure(
+                Reason::InvalidStrokeWidth,
+                format!(
+                    "direct PDF page {} has invalid {op} stroke width: {}",
+                    page_index + 1,
+                    style.width
+                ),
+            ));
+            valid = false;
+        }
+        if [
+            (style.start_arrow, style.start_arrow_size),
+            (style.end_arrow, style.end_arrow_size),
+        ]
+        .into_iter()
+        .any(|(arrow, size)| arrow != ArrowStyle::None && size > 8)
+        {
+            inspection.reject(unsupported(
+                page_index,
+                op,
+                Reason::InvalidArrowSize,
+                "invalid arrow size",
+            ));
+            valid = false;
+        }
+        valid
+    }
+
+    fn has_skia_outline_area(commands: &[PathCommand]) -> bool {
+        // Test the actual f32 outline, including translations that expose a
+        // collapsed arrowhead. Compute the determinant in f64 to avoid overflow.
+        let point = |x: f64, y: f64| (f64::from(x as f32), f64::from(y as f32));
+        let mut points = Vec::new();
+        for command in commands {
+            match *command {
+                PathCommand::MoveTo(x, y) | PathCommand::LineTo(x, y) => points.push(point(x, y)),
+                PathCommand::CurveTo(a, b, c, d, e, f) => {
+                    points.extend([point(a, b), point(c, d), point(e, f)]);
+                }
+                PathCommand::ClosePath => {}
+                PathCommand::ArcTo(..) => return false,
+            }
+        }
+        let Some(&(x0, y0)) = points.first() else {
+            return false;
+        };
+        let Some(&(x1, y1)) = points.iter().find(|&&p| p != (x0, y0)) else {
+            return false;
+        };
+        points
+            .iter()
+            .any(|&(x, y)| (x1 - x0) * (y - y0) != (y1 - y0) * (x - x0))
+    }
+
+    fn validate_arrow_heads(
+        heads: &[crate::renderer::arrow::ArrowHead],
+        style: &LineStyle,
+        page_index: usize,
+        op: &str,
+    ) -> Result<(), Failure> {
+        let requested = usize::from(style.start_arrow != ArrowStyle::None)
+            + usize::from(style.end_arrow != ArrowStyle::None);
+        if heads.len() != requested
+            || heads.iter().any(|head| {
+                !valid_path_commands(&head.commands) || !has_skia_outline_area(&head.commands)
+            })
+        {
+            return Err(unsupported(
+                page_index,
+                op,
+                Reason::InvalidArrowGeometry,
+                "invalid arrow geometry",
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_connector_shaft(
+        path: &PathNode,
+        style: &LineStyle,
+        page_index: usize,
+    ) -> Result<(), Failure> {
+        let invalid = || {
+            unsupported(
+                page_index,
+                "connector",
+                Reason::InvalidConnectorShaft,
+                "invalid connector shaft",
+            )
+        };
+        let Some((PathCommand::MoveTo(x1, y1), segments)) = path.commands.split_first() else {
+            return Err(invalid());
+        };
+        if segments.is_empty()
+            || segments.iter().any(|command| {
+                !matches!(command, PathCommand::LineTo(..) | PathCommand::CurveTo(..))
+            })
+        {
+            return Err(invalid());
+        }
+        let endpoint = |command: &PathCommand| match *command {
+            PathCommand::LineTo(x, y) | PathCommand::CurveTo(_, _, _, _, x, y) => (x, y),
+            _ => unreachable!("validated open connector segment"),
+        };
+        let (x2, y2) = endpoint(segments.last().expect("nonempty connector"));
+        if path.connector_endpoints != Some((*x1, *y1, x2, y2)) {
+            return Err(invalid());
+        }
+        // The shared producer uses first/last controls, rather than deriving a
+        // higher-order Bezier tangent for an endpoint-coincident control.
+        let start_control = match segments[0] {
+            PathCommand::LineTo(x, y) | PathCommand::CurveTo(x, y, ..) => (x, y),
+            _ => unreachable!("validated open connector segment"),
+        };
+        let end_control = match *segments.last().expect("nonempty connector") {
+            PathCommand::CurveTo(_, _, x, y, _, _) => (x, y),
+            PathCommand::LineTo(..) => {
+                if segments.len() == 1 {
+                    (*x1, *y1)
+                } else {
+                    endpoint(&segments[segments.len() - 2])
+                }
+            }
+            _ => unreachable!("validated open connector segment"),
+        };
+        if (style.start_arrow != ArrowStyle::None && same_skia_point(start_control, (*x1, *y1)))
+            || (style.end_arrow != ArrowStyle::None && same_skia_point(end_control, (x2, y2)))
+        {
+            return Err(unsupported(
+                page_index,
+                "connector",
+                Reason::UnsupportedArrowTangent,
+                "unsupported arrow tangent",
+            ));
+        }
+        Ok(())
     }
 
     fn validate_transform(
         transform: ShapeTransform,
         page_index: usize,
         op: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), Failure> {
         if !is_valid_skia_scalar(transform.rotation) {
-            return Err(format!(
-                "direct PDF page {} has invalid {op} rotation",
-                page_index + 1
+            return Err(failure(
+                Reason::InvalidRotation,
+                format!(
+                    "direct PDF page {} has invalid {op} rotation",
+                    page_index + 1
+                ),
             ));
+        }
+        Ok(())
+    }
+
+    fn validate_gradient(
+        gradient: &GradientFillInfo,
+        bbox: BoundingBox,
+        page_index: usize,
+        op: &str,
+        inspection: &mut Inspection,
+    ) {
+        if inspection.stopped {
+            return;
+        }
+        let supported_type = matches!(gradient.gradient_type, 1 | 2);
+        if !supported_type {
+            inspection.reject(unsupported(
+                page_index,
+                op,
+                Reason::UnsupportedGradientType,
+                "non-linear gradient fill",
+            ));
+        }
+        let valid_center = gradient.gradient_type != 2
+            || ((0..=100).contains(&gradient.center_x) && (0..=100).contains(&gradient.center_y));
+        if !valid_center {
+            inspection.reject(unsupported(
+                page_index,
+                op,
+                Reason::InvalidRadialGradientCenter,
+                "radial gradient center outside 0..=100 percent",
+            ));
+        }
+        let valid_count = (2..=4096).contains(&gradient.colors.len());
+        if !valid_count {
+            inspection.reject(unsupported(
+                page_index,
+                op,
+                Reason::GradientColorCountOutOfRange,
+                "gradient color count outside 2..=4096",
+            ));
+        }
+        let valid_stops = gradient.positions.is_empty()
+            || (gradient.positions.len() == gradient.colors.len()
+                && gradient
+                    .positions
+                    .iter()
+                    .all(|position| position.is_finite() && (0.0..=1.0).contains(position))
+                && gradient.positions.windows(2).all(|pair| pair[0] <= pair[1]));
+        if !valid_stops {
+            inspection.reject(unsupported(
+                page_index,
+                op,
+                Reason::InvalidGradientStops,
+                "invalid gradient stop positions",
+            ));
+        }
+        let bounds = skia_safe::Rect::from_xywh(
+            bbox.x as f32,
+            bbox.y as f32,
+            bbox.width as f32,
+            bbox.height as f32,
+        );
+        let valid_bounds = bounds.is_finite()
+            && !bounds.is_empty()
+            && bounds.width().is_finite()
+            && bounds.height().is_finite();
+        if !valid_bounds {
+            inspection.reject(unsupported(
+                page_index,
+                op,
+                Reason::InvalidGradientBounds,
+                "invalid gradient replay bounds",
+            ));
+        }
+        // Derived checks require a valid, bounded source. Independent source
+        // failures above are still all reported, without normalizing bad stops.
+        if inspection.stopped
+            || !supported_type
+            || !valid_center
+            || !valid_count
+            || !valid_stops
+            || !valid_bounds
+        {
+            return;
+        }
+        let (colors, positions) = crate::renderer::linear_gradient_color_stops(
+            gradient,
+            bbox.x,
+            bbox.y,
+            bbox.width,
+            bbox.height,
+        );
+        if colors.len() < 2
+            || colors.len() > 8192
+            || colors.len() != positions.len()
+            || positions
+                .iter()
+                .any(|position| !position.is_finite() || !(0.0..=1.0).contains(position))
+            || positions.windows(2).any(|pair| pair[0] > pair[1])
+        {
+            inspection.reject(unsupported(
+                page_index,
+                op,
+                Reason::InvalidExpandedGradientStops,
+                "invalid expanded gradient stop positions",
+            ));
+        }
+        if gradient.gradient_type == 2 {
+            // Distinct source stops must remain distinct in the f32 shader.
+            // Deliberate equal-position hard stops are preserved unchanged.
+            if positions
+                .windows(2)
+                .any(|pair| pair[0] < pair[1] && pair[0] as f32 == pair[1] as f32)
+            {
+                inspection.reject(unsupported(
+                    page_index,
+                    op,
+                    Reason::InvalidExpandedGradientStops,
+                    "collapsed radial gradient stop positions",
+                ));
+            }
+            inspection.check(validate_radial_circle(gradient, bbox, page_index, op));
+            return;
+        }
+        let (x1, y1, x2, y2) = crate::renderer::linear_gradient_axis(
+            gradient.angle,
+            bbox.x,
+            bbox.y,
+            bbox.width,
+            bbox.height,
+        );
+        let dx = x2 as f32 - x1 as f32;
+        let dy = y2 as f32 - y1 as f32;
+        let length_squared = dx * dx + dy * dy;
+        if [x1, y1, x2, y2]
+            .into_iter()
+            .any(|value| !is_valid_skia_scalar(value))
+            || !length_squared.is_finite()
+            || length_squared < 1.0
+        {
+            inspection.reject(unsupported(
+                page_index,
+                op,
+                Reason::InvalidGradientAxis,
+                "invalid gradient axis",
+            ));
+        }
+    }
+
+    fn validate_radial_circle(
+        gradient: &GradientFillInfo,
+        bbox: BoundingBox,
+        page_index: usize,
+        op: &str,
+    ) -> Result<(), Failure> {
+        let invalid = || {
+            unsupported(
+                page_index,
+                op,
+                Reason::InvalidRadialGradientCircle,
+                "invalid radial gradient circle",
+            )
+        };
+        // Native and direct PDF replay consume this same physical circle:
+        // source center to the farthest corner, without per-axis normalization.
+        let (cx, cy, radius) = crate::renderer::gradient_geometry::radial_circle(
+            (bbox.x, bbox.y, bbox.width, bbox.height),
+            gradient.center_x,
+            gradient.center_y,
+        )
+        .ok_or_else(invalid)?;
+        if [cx, cy, radius]
+            .into_iter()
+            .any(|value| !is_valid_skia_scalar(value))
+        {
+            return Err(invalid());
+        }
+        let (cx, cy, radius) = (cx as f32, cy as f32, radius as f32);
+        let squared_radius = radius * radius;
+        // Keep the initial numerical subset explicit. Tiny/huge radii and
+        // circles collapsed against a large center must fail before Skia can
+        // substitute a solid fill or a degenerate shader.
+        if !squared_radius.is_finite()
+            || squared_radius < 1.0
+            || ![cx - radius, cx + radius, cy - radius, cy + radius]
+                .into_iter()
+                .all(f32::is_finite)
+            || cx - radius >= cx
+            || cx + radius <= cx
+            || cy - radius >= cy
+            || cy + radius <= cy
+        {
+            return Err(invalid());
         }
         Ok(())
     }
 
     fn validate_shape_style(
         style: &ShapeStyle,
-        has_gradient: bool,
+        gradient: Option<&GradientFillInfo>,
+        bbox: BoundingBox,
         page_index: usize,
         op: &str,
-    ) -> Result<(), String> {
-        if has_gradient {
-            return Err(unsupported(page_index, op, "gradient fill"));
+        inspection: &mut Inspection,
+    ) {
+        if let Some(gradient) = gradient {
+            validate_gradient(gradient, bbox, page_index, op, inspection);
         }
-        if style.pattern.is_some() {
-            return Err(unsupported(page_index, op, "pattern fill"));
+        if let Some(pattern) = &style.pattern {
+            // Native replays one 8-dot tile. A malformed or singular shader
+            // matrix would otherwise silently print the background color.
+            let scale = (pattern.tile_size / 8.0) as f32;
+            if gradient.is_some()
+                || crate::model::style::HatchStyle::from_pattern_type(pattern.pattern_type)
+                    .is_none()
+                || !(scale > 0.0 && scale.is_finite() && scale.recip().is_finite())
+            {
+                inspection.reject(unsupported(
+                    page_index,
+                    op,
+                    Reason::UnsupportedPatternFill,
+                    "pattern fill",
+                ));
+            }
         }
         if style.shadow.is_some() {
-            return Err(unsupported(page_index, op, "shape shadow"));
+            inspection.reject(unsupported(
+                page_index,
+                op,
+                Reason::UnsupportedShapeShadow,
+                "shape shadow",
+            ));
         }
         if !is_valid_skia_scalar(style.opacity) || !(0.0..=1.0).contains(&style.opacity) {
-            return Err(format!(
-                "direct PDF page {} has invalid {op} opacity: {}",
-                page_index + 1,
-                style.opacity
+            inspection.reject(failure(
+                Reason::InvalidOpacity,
+                format!(
+                    "direct PDF page {} has invalid {op} opacity: {}",
+                    page_index + 1,
+                    style.opacity
+                ),
             ));
         }
         if !is_valid_skia_scalar(style.stroke_width) || style.stroke_width < 0.0 {
-            return Err(format!(
-                "direct PDF page {} has invalid {op} stroke width: {}",
-                page_index + 1,
-                style.stroke_width
+            inspection.reject(failure(
+                Reason::InvalidStrokeWidth,
+                format!(
+                    "direct PDF page {} has invalid {op} stroke width: {}",
+                    page_index + 1,
+                    style.stroke_width
+                ),
             ));
         }
-        Ok(())
     }
 
-    fn validate_image_payload(data: &[u8], page_index: usize, context: &str) -> Result<(), String> {
+    #[derive(Clone, Copy)]
+    enum ImageContext {
+        Placed,
+        PageBackground,
+    }
+
+    fn validate_image_payload(
+        data: &[u8],
+        page_index: usize,
+        image_context: ImageContext,
+        decode: bool,
+    ) -> Result<(), Failure> {
+        let context = match image_context {
+            ImageContext::Placed => "image",
+            ImageContext::PageBackground => "page background image",
+        };
         let format = match crate::renderer::image_resolver::detect_image_mime_type(data) {
             "image/png" => image::ImageFormat::Png,
             "image/jpeg" => image::ImageFormat::Jpeg,
             "image/gif" => image::ImageFormat::Gif,
             "image/bmp" => image::ImageFormat::Bmp,
             "image/tiff" => image::ImageFormat::Tiff,
+            // A placed SVG is decoded by strict Skia replay using the existing
+            // bounded resvg rasterizer. The raster image decoder cannot validate it.
+            "image/svg+xml" if matches!(image_context, ImageContext::Placed) => return Ok(()),
             format => {
-                return Err(format!(
+                return Err(failure(Reason::UnsupportedImageFormat, format!(
                     "direct PDF page {} does not support {context} payload format {format}; use the svg backend",
                     page_index + 1
-                ));
+                )));
             }
         };
+        if !decode {
+            return Ok(());
+        }
         image::load_from_memory_with_format(data, format)
             .map(|_| ())
             .map_err(|error| {
-                format!(
-                    "direct PDF page {} cannot decode {context} payload: {error}",
-                    page_index + 1
+                failure(
+                    Reason::InvalidImagePayload,
+                    format!(
+                        "direct PDF page {} cannot decode {context} payload: {error}",
+                        page_index + 1
+                    ),
                 )
             })
     }
 
-    fn validate_node(node: &LayerNode, page_index: usize) -> Result<(), String> {
-        validate_bbox(node.bounds, page_index, "layer")?;
-        match &node.kind {
-            LayerNodeKind::Group { children, .. } => {
-                for child in children {
-                    validate_node(child, page_index)?;
+    fn op_name(op: &PaintOp) -> &'static str {
+        match op {
+            PaintOp::PageBackground { .. } => "pageBackground",
+            PaintOp::TextRun { .. } => "textRun",
+            PaintOp::GlyphRun { .. } => "glyphRun",
+            PaintOp::GlyphOutline { .. } => "glyphOutline",
+            PaintOp::CharOverlap { .. } => "charOverlap",
+            PaintOp::TextControlMark { .. } => "textControlMark",
+            PaintOp::TabLeader { .. } => "tabLeader",
+            PaintOp::TextDecoration { .. } => "textDecoration",
+            PaintOp::ControlLabel { .. } => "controlLabel",
+            PaintOp::FootnoteMarker { .. } => "footnoteMarker",
+            PaintOp::Line { .. } => "line",
+            PaintOp::Rectangle { .. } => "rectangle",
+            PaintOp::Ellipse { .. } => "ellipse",
+            PaintOp::Path { .. } => "path",
+            PaintOp::Image { .. } => "image",
+            PaintOp::Equation { .. } => "equation",
+            PaintOp::FormObject { .. } => "formObject",
+            PaintOp::Placeholder { .. } => "placeholder",
+            PaintOp::RawSvg { .. } => "rawSvg",
+        }
+    }
+
+    fn validate_op(op: &PaintOp, page_index: usize, inspection: &mut Inspection) {
+        inspection.check(validate_bbox(
+            op.bounds(),
+            page_index,
+            "paint operation",
+            Reason::InvalidPaintBounds,
+        ));
+        match op {
+            PaintOp::PageBackground { bbox, background } => {
+                if let Some(gradient) = background.gradient.as_deref() {
+                    validate_gradient(gradient, *bbox, page_index, "page background", inspection);
+                }
+                if !is_valid_skia_scalar(background.border_width) || background.border_width < 0.0 {
+                    inspection.reject(failure(
+                        Reason::InvalidBackgroundBorderWidth,
+                        format!(
+                            "direct PDF page {} has invalid page background border width",
+                            page_index + 1
+                        ),
+                    ));
+                }
+                if inspection.stopped {
+                    return;
+                }
+                if let Some(image) = &background.image {
+                    inspection.check(validate_image_payload(
+                        &image.data,
+                        page_index,
+                        ImageContext::PageBackground,
+                        inspection.first_error,
+                    ));
+                    if image.effect == ImageEffect::BlackWhite
+                        && (image.brightness != 0 || image.contrast != 0)
+                    {
+                        inspection.reject(unsupported(
+                            page_index,
+                            "page background image",
+                            Reason::UnsupportedBlackWhiteAdjustment,
+                            "unbaked BlackWhite brightness or contrast",
+                        ));
+                    }
+                    if image.is_real_picture_watermark_tone_preset() {
+                        inspection.reject(unsupported(
+                            page_index,
+                            "page background image",
+                            Reason::UnsupportedImageWatermark,
+                            "unbaked RealPic watermark tone",
+                        ));
+                    }
+                    if image.effect == ImageEffect::Pattern8x8 {
+                        inspection.reject(unsupported(
+                            page_index,
+                            "page background image",
+                            Reason::UnsupportedPattern8x8,
+                            "Pattern8x8 effect",
+                        ));
+                    }
                 }
             }
-            LayerNodeKind::ClipRect { clip, child, .. } => {
-                validate_bbox(*clip, page_index, "clip")?;
-                validate_node(child, page_index)?;
+            PaintOp::Line { line, .. } => {
+                inspection.check(validate_transform(line.transform, page_index, "line"));
+                let valid_style =
+                    validate_line_style(&line.style, true, page_index, "line", inspection);
+                let valid_geometry = [line.x1, line.y1, line.x2, line.y2]
+                    .iter()
+                    .all(|value| is_valid_skia_scalar(*value))
+                    && !((line.style.start_arrow != ArrowStyle::None
+                        || line.style.end_arrow != ArrowStyle::None
+                        || line.style.line_type != LineRenderType::Single)
+                        && same_skia_point((line.x1, line.y1), (line.x2, line.y2)));
+                if !valid_geometry {
+                    inspection.reject(failure(
+                        Reason::InvalidLineGeometry,
+                        format!(
+                            "direct PDF page {} has invalid line geometry",
+                            page_index + 1
+                        ),
+                    ));
+                }
+                if valid_style && valid_geometry && !inspection.stopped {
+                    inspection.check(validate_arrow_heads(
+                        &crate::renderer::arrow::line_heads(
+                            (line.x1, line.y1, line.x2, line.y2),
+                            &line.style,
+                        ),
+                        &line.style,
+                        page_index,
+                        "line",
+                    ));
+                }
             }
-            LayerNodeKind::Leaf { ops } => {
-                for op in ops {
-                    validate_bbox(op.bounds(), page_index, "paint operation")?;
-                    match op {
-                        PaintOp::PageBackground { background, .. } => {
-                            if background.gradient.is_some() {
-                                return Err(unsupported(
-                                    page_index,
-                                    "page background",
-                                    "gradient fill",
-                                ));
-                            }
-                            if !is_valid_skia_scalar(background.border_width)
-                                || background.border_width < 0.0
-                            {
-                                return Err(format!(
-                                    "direct PDF page {} has invalid page background border width",
-                                    page_index + 1
-                                ));
-                            }
-                            if let Some(image) = &background.image {
-                                validate_image_payload(
-                                    &image.data,
-                                    page_index,
-                                    "page background image",
-                                )?;
-                                if image.brightness != 0 || image.contrast != 0 {
-                                    return Err(unsupported(
-                                        page_index,
-                                        "page background image",
-                                        "unbaked brightness or contrast",
-                                    ));
-                                }
-                                if image.effect == ImageEffect::Pattern8x8 {
-                                    return Err(unsupported(
-                                        page_index,
-                                        "page background image",
-                                        "Pattern8x8 effect",
-                                    ));
-                                }
-                            }
-                        }
-                        PaintOp::Line { line, .. } => {
-                            validate_transform(line.transform, page_index, "line")?;
-                            if line.style.line_type != LineRenderType::Single
-                                || line.style.start_arrow != ArrowStyle::None
-                                || line.style.end_arrow != ArrowStyle::None
-                                || line.style.shadow.is_some()
-                            {
-                                return Err(unsupported(
-                                    page_index,
-                                    "line",
-                                    "multi-line, arrow, or shadow style",
-                                ));
-                            }
-                            if [line.x1, line.y1, line.x2, line.y2, line.style.width]
-                                .iter()
-                                .any(|value| !is_valid_skia_scalar(*value))
-                                || line.style.width < 0.0
-                            {
-                                return Err(format!(
-                                    "direct PDF page {} has invalid line geometry",
-                                    page_index + 1
-                                ));
-                            }
-                        }
-                        PaintOp::Rectangle { rect, .. } => {
-                            validate_transform(rect.transform, page_index, "rectangle")?;
-                            if !is_valid_skia_scalar(rect.corner_radius) || rect.corner_radius < 0.0
-                            {
-                                return Err(format!(
-                                    "direct PDF page {} has invalid rectangle corner radius",
-                                    page_index + 1
-                                ));
-                            }
-                            validate_shape_style(
-                                &rect.style,
-                                rect.gradient.is_some(),
+            PaintOp::Rectangle { bbox, rect } => {
+                inspection.check(validate_transform(rect.transform, page_index, "rectangle"));
+                if !is_valid_skia_scalar(rect.corner_radius) || rect.corner_radius < 0.0 {
+                    inspection.reject(failure(
+                        Reason::InvalidCornerRadius,
+                        format!(
+                            "direct PDF page {} has invalid rectangle corner radius",
+                            page_index + 1
+                        ),
+                    ));
+                }
+                validate_shape_style(
+                    &rect.style,
+                    rect.gradient.as_deref(),
+                    *bbox,
+                    page_index,
+                    "rectangle",
+                    inspection,
+                );
+            }
+            PaintOp::Ellipse { bbox, ellipse } => {
+                inspection.check(validate_transform(ellipse.transform, page_index, "ellipse"));
+                validate_shape_style(
+                    &ellipse.style,
+                    ellipse.gradient.as_deref(),
+                    *bbox,
+                    page_index,
+                    "ellipse",
+                    inspection,
+                );
+            }
+            PaintOp::Path { bbox, path } => {
+                inspection.check(validate_transform(path.transform, page_index, "path"));
+                validate_shape_style(
+                    &path.style,
+                    path.gradient.as_deref(),
+                    *bbox,
+                    page_index,
+                    "path",
+                    inspection,
+                );
+                let valid_geometry = valid_path_commands(&path.commands);
+                if !valid_geometry {
+                    inspection.reject(failure(
+                        Reason::InvalidPathGeometry,
+                        format!(
+                            "direct PDF page {} has invalid path geometry",
+                            page_index + 1
+                        ),
+                    ));
+                }
+                let valid_endpoints = path.connector_endpoints.is_none_or(|(x1, y1, x2, y2)| {
+                    [x1, y1, x2, y2].into_iter().all(is_valid_skia_scalar)
+                });
+                if !valid_endpoints {
+                    inspection.reject(failure(
+                        Reason::InvalidConnectorEndpoints,
+                        format!(
+                            "direct PDF page {} has invalid connector endpoints",
+                            page_index + 1
+                        ),
+                    ));
+                }
+                if let Some(style) = &path.line_style {
+                    let valid_style =
+                        validate_line_style(style, false, page_index, "connector", inspection);
+                    let has_arrows = style.start_arrow != ArrowStyle::None
+                        || style.end_arrow != ArrowStyle::None;
+                    let valid_tangent = !has_arrows
+                        || !path.commands.iter().any(|command| {
+                            matches!(command, PathCommand::ArcTo(..) | PathCommand::ClosePath)
+                        });
+                    if !valid_tangent {
+                        inspection.reject(unsupported(
+                            page_index,
+                            "connector",
+                            Reason::UnsupportedArrowTangent,
+                            "unsupported arrow tangent",
+                        ));
+                    }
+                    if valid_style
+                        && valid_geometry
+                        && valid_endpoints
+                        && valid_tangent
+                        && !inspection.stopped
+                    {
+                        let valid_shaft = !has_arrows
+                            || inspection.check(validate_connector_shaft(path, style, page_index));
+                        if valid_shaft && !inspection.stopped {
+                            inspection.check(validate_arrow_heads(
+                                &crate::renderer::arrow::connector_heads(path),
+                                style,
                                 page_index,
-                                "rectangle",
-                            )?;
+                                "connector",
+                            ));
                         }
-                        PaintOp::Ellipse { ellipse, .. } => {
-                            validate_transform(ellipse.transform, page_index, "ellipse")?;
-                            validate_shape_style(
-                                &ellipse.style,
-                                ellipse.gradient.is_some(),
-                                page_index,
-                                "ellipse",
-                            )?;
+                    }
+                }
+            }
+            PaintOp::Image {
+                image, resolved, ..
+            } => {
+                inspection.check(validate_transform(image.transform, page_index, "image"));
+                if inspection.stopped {
+                    return;
+                }
+                if let Some(data) = resolved
+                    .as_deref()
+                    .map(|payload| &payload.data[..])
+                    .or(image.data.as_deref())
+                {
+                    inspection.check(validate_image_payload(
+                        data,
+                        page_index,
+                        ImageContext::Placed,
+                        inspection.first_error,
+                    ));
+                }
+                let baked = resolved
+                    .as_deref()
+                    .is_some_and(|payload| payload.suppress_effects);
+                if !baked
+                    && image.effect == ImageEffect::BlackWhite
+                    && (image.brightness != 0 || image.contrast != 0)
+                {
+                    inspection.reject(unsupported(
+                        page_index,
+                        "image",
+                        Reason::UnsupportedBlackWhiteAdjustment,
+                        "unbaked BlackWhite brightness or contrast",
+                    ));
+                }
+                if !baked && image.is_watermark() {
+                    inspection.reject(unsupported(
+                        page_index,
+                        "image",
+                        Reason::UnsupportedImageWatermark,
+                        "unbaked image watermark tone or opacity",
+                    ));
+                }
+                if !baked && image.effect == ImageEffect::Pattern8x8 {
+                    inspection.reject(unsupported(
+                        page_index,
+                        "image",
+                        Reason::UnsupportedPattern8x8,
+                        "Pattern8x8 effect",
+                    ));
+                }
+                if !is_valid_skia_scalar(image.opacity) || !(0.0..=1.0).contains(&image.opacity) {
+                    inspection.reject(failure(
+                        Reason::InvalidOpacity,
+                        format!(
+                            "direct PDF page {} has invalid image opacity: {}",
+                            page_index + 1,
+                            image.opacity
+                        ),
+                    ));
+                }
+            }
+            PaintOp::TextRun { run, .. } => {
+                if [
+                    run.baseline,
+                    run.rotation,
+                    run.style.font_size,
+                    run.style.letter_spacing,
+                    run.style.ratio,
+                ]
+                .iter()
+                .any(|value| !is_valid_skia_scalar(*value))
+                {
+                    inspection.reject(failure(
+                        Reason::InvalidTextGeometry,
+                        format!(
+                            "direct PDF page {} has invalid text geometry",
+                            page_index + 1
+                        ),
+                    ));
+                }
+            }
+            PaintOp::FootnoteMarker { marker, .. } => {
+                let style = marker.paint_style();
+                if !is_valid_skia_scalar(marker.base_font_size)
+                    || !is_valid_skia_scalar(style.font_size)
+                {
+                    inspection.reject(failure(
+                        Reason::InvalidFootnoteFontSize,
+                        format!(
+                            "direct PDF page {} has invalid footnote marker font size",
+                            page_index + 1
+                        ),
+                    ));
+                }
+                if let Some(run) = marker.source_run.as_deref() {
+                    if [run.style.ratio, run.style.letter_spacing, run.baseline]
+                        .into_iter()
+                        .any(|value| !is_valid_skia_scalar(value))
+                        || run.validated_layout_positions_for(&marker.text).is_none()
+                    {
+                        inspection.reject(failure(
+                            Reason::InvalidTextGeometry,
+                            format!(
+                                "direct PDF page {} has invalid footnote source geometry",
+                                page_index + 1
+                            ),
+                        ));
+                    }
+                }
+            }
+            PaintOp::Equation { equation, .. } => {
+                if !is_valid_skia_scalar(equation.font_size)
+                    || !is_valid_skia_scalar(equation.layout_box.width)
+                    || !is_valid_skia_scalar(equation.layout_box.height)
+                {
+                    inspection.reject(failure(
+                        Reason::InvalidEquationGeometry,
+                        format!(
+                            "direct PDF page {} has invalid equation geometry",
+                            page_index + 1
+                        ),
+                    ));
+                }
+            }
+            PaintOp::GlyphRun { .. }
+            | PaintOp::GlyphOutline { .. }
+            | PaintOp::CharOverlap { .. }
+            | PaintOp::TextControlMark { .. }
+            | PaintOp::TabLeader { .. }
+            | PaintOp::TextDecoration { .. }
+            | PaintOp::ControlLabel { .. }
+            | PaintOp::FormObject { .. }
+            | PaintOp::Placeholder { .. }
+            | PaintOp::RawSvg { .. } => {}
+        }
+    }
+
+    pub(super) fn validate_tree(
+        tree: &PageLayerTree,
+        page_index: usize,
+        inspection: &mut Inspection,
+    ) {
+        // A stack of iterators bounds traversal storage by visited depth rather
+        // than allocating a copy of every sibling. No recursive validator stack.
+        let mut pending = vec![std::slice::from_ref(&tree.root).iter()];
+        let mut node_index = 0;
+        let mut op_index = 0;
+        while let Some(siblings) = pending.last_mut() {
+            let Some(node) = siblings.next() else {
+                pending.pop();
+                continue;
+            };
+            if !inspection.begin_item() {
+                break;
+            }
+            let location = DirectPdfPreflightLocation {
+                page_index: Some(page_index),
+                node_index: Some(node_index),
+                ..Default::default()
+            };
+            node_index += 1;
+            inspection.locate(location);
+            inspection.check(validate_bbox(
+                node.bounds,
+                page_index,
+                "layer",
+                Reason::InvalidLayerBounds,
+            ));
+            if inspection.stopped {
+                break;
+            }
+            match &node.kind {
+                LayerNodeKind::Group { children, .. } => pending.push(children.iter()),
+                LayerNodeKind::ClipPath { paths, child } => {
+                    if !crate::model::text_clip::valid(paths) {
+                        inspection.reject(failure(
+                            Reason::InvalidTextClipPath,
+                            "invalid text clip path".into(),
+                        ));
+                    }
+                    if !inspection.stopped {
+                        pending.push(std::slice::from_ref(child.as_ref()).iter());
+                    }
+                }
+                LayerNodeKind::ClipRect { clip, child, .. } => {
+                    inspection.check(validate_bbox(
+                        *clip,
+                        page_index,
+                        "clip",
+                        Reason::InvalidClipBounds,
+                    ));
+                    if !inspection.stopped {
+                        pending.push(std::slice::from_ref(child.as_ref()).iter());
+                    }
+                }
+                LayerNodeKind::Leaf { ops } => {
+                    for op in ops {
+                        if !inspection.begin_item() {
+                            break;
                         }
-                        PaintOp::Path { path, .. } => {
-                            validate_transform(path.transform, page_index, "path")?;
-                            validate_shape_style(
-                                &path.style,
-                                path.gradient.is_some(),
-                                page_index,
-                                "path",
-                            )?;
-                            if path.connector_endpoints.is_some() || path.line_style.is_some() {
-                                return Err(unsupported(
-                                    page_index,
-                                    "path",
-                                    "connector line style",
-                                ));
-                            }
-                            let finite = path.commands.iter().all(|command| match *command {
-                                PathCommand::MoveTo(x, y) | PathCommand::LineTo(x, y) => {
-                                    is_valid_skia_scalar(x) && is_valid_skia_scalar(y)
-                                }
-                                PathCommand::CurveTo(x1, y1, x2, y2, x, y) => {
-                                    [x1, y1, x2, y2, x, y]
-                                        .iter()
-                                        .all(|value| is_valid_skia_scalar(*value))
-                                }
-                                PathCommand::ArcTo(rx, ry, rotation, _, _, x, y) => {
-                                    [rx, ry, rotation, x, y]
-                                        .iter()
-                                        .all(|value| is_valid_skia_scalar(*value))
-                                }
-                                PathCommand::ClosePath => true,
-                            });
-                            if !finite {
-                                return Err(format!(
-                                    "direct PDF page {} has invalid path geometry",
-                                    page_index + 1
-                                ));
-                            }
-                        }
-                        PaintOp::Image {
-                            image, resolved, ..
-                        } => {
-                            validate_transform(image.transform, page_index, "image")?;
-                            if let Some(data) = resolved
-                                .as_deref()
-                                .map(|payload| &payload.data[..])
-                                .or(image.data.as_deref())
-                            {
-                                validate_image_payload(data, page_index, "image")?;
-                            }
-                            let effects_are_baked = resolved
-                                .as_deref()
-                                .is_some_and(|payload| payload.suppress_effects);
-                            if !effects_are_baked && (image.brightness != 0 || image.contrast != 0)
-                            {
-                                return Err(unsupported(
-                                    page_index,
-                                    "image",
-                                    "unbaked brightness or contrast",
-                                ));
-                            }
-                            if !effects_are_baked && image.effect == ImageEffect::Pattern8x8 {
-                                return Err(unsupported(page_index, "image", "Pattern8x8 effect"));
-                            }
-                            if !is_valid_skia_scalar(image.opacity)
-                                || !(0.0..=1.0).contains(&image.opacity)
-                            {
-                                return Err(format!(
-                                    "direct PDF page {} has invalid image opacity: {}",
-                                    page_index + 1,
-                                    image.opacity
-                                ));
-                            }
-                        }
-                        PaintOp::TextRun { run, .. } => {
-                            if [
-                                run.baseline,
-                                run.rotation,
-                                run.style.font_size,
-                                run.style.letter_spacing,
-                                run.style.ratio,
-                            ]
-                            .iter()
-                            .any(|value| !is_valid_skia_scalar(*value))
-                            {
-                                return Err(format!(
-                                    "direct PDF page {} has invalid text geometry",
-                                    page_index + 1
-                                ));
-                            }
-                        }
-                        PaintOp::FootnoteMarker { marker, .. } => {
-                            if !is_valid_skia_scalar(marker.base_font_size) {
-                                return Err(format!(
-                                    "direct PDF page {} has invalid footnote marker font size",
-                                    page_index + 1
-                                ));
-                            }
-                        }
-                        PaintOp::Equation { equation, .. } => {
-                            if !is_valid_skia_scalar(equation.font_size)
-                                || !is_valid_skia_scalar(equation.layout_box.width)
-                                || !is_valid_skia_scalar(equation.layout_box.height)
-                            {
-                                return Err(format!(
-                                    "direct PDF page {} has invalid equation geometry",
-                                    page_index + 1
-                                ));
-                            }
-                        }
-                        PaintOp::GlyphRun { .. }
-                        | PaintOp::GlyphOutline { .. }
-                        | PaintOp::CharOverlap { .. }
-                        | PaintOp::TextControlMark { .. }
-                        | PaintOp::TabLeader { .. }
-                        | PaintOp::TextDecoration { .. }
-                        | PaintOp::ControlLabel { .. }
-                        | PaintOp::FormObject { .. }
-                        | PaintOp::Placeholder { .. }
-                        | PaintOp::RawSvg { .. } => {}
+                        inspection.locate(DirectPdfPreflightLocation {
+                            op_index: Some(op_index),
+                            operation: Some(op_name(op)),
+                            ..location
+                        });
+                        op_index += 1;
+                        validate_op(op, page_index, inspection);
                     }
                 }
             }
         }
-        Ok(())
     }
 
-    validate_node(&tree.root, page_index)
+    pub(super) fn page_dimension(value: f64, width: bool) -> Result<f32, Failure> {
+        let label = if width { "width" } else { "height" };
+        let points = value * CSS_PX_TO_PDF_POINT;
+        let skia_points = points as f32;
+        // A positive f64 page extent can underflow to zero in Skia's scalar
+        // type. Reject before begin_page, whose native canvas must be non-null.
+        if !points.is_finite() || points <= 0.0 || skia_points <= 0.0 {
+            return Err(failure(
+                if width {
+                    Reason::InvalidPageWidth
+                } else {
+                    Reason::InvalidPageHeight
+                },
+                format!("invalid direct PDF page {label}: {value}"),
+            ));
+        }
+        if points > MAX_PDF_PAGE_DIMENSION_POINTS {
+            return Err(failure(if width { Reason::PageWidthTooLarge } else { Reason::PageHeightTooLarge },
+                format!("direct PDF page {label} exceeds {MAX_PDF_PAGE_DIMENSION_POINTS} points: {points}")));
+        }
+        Ok(skia_points)
+    }
+
+    pub(super) fn preflight<T: std::borrow::Borrow<PageLayerTree>, E>(
+        page_count: usize,
+        options: &DirectPdfExportOptions,
+        limits: DirectPdfPreflightLimits,
+        mut load_page: impl FnMut(usize) -> Result<T, E>,
+    ) -> Result<DirectPdfPreflightReport, E> {
+        let mut inspection = Inspection::new(limits);
+        if page_count == 0 {
+            inspection.reject(failure(
+                Reason::EmptyDocument,
+                "direct PDF export requires at least one page".into(),
+            ));
+        }
+        if !options.raster_dpi.is_finite() || options.raster_dpi <= 0.0 {
+            inspection.reject(failure(
+                Reason::InvalidRasterDpi,
+                format!("invalid direct PDF raster dpi: {}", options.raster_dpi),
+            ));
+        }
+        for page_index in 0..page_count {
+            if !inspection.begin_item() {
+                break;
+            }
+            let page = load_page(page_index)?;
+            let tree = page.borrow();
+            validate_tree(tree, page_index, &mut inspection);
+            if inspection.stopped {
+                break;
+            }
+            inspection.locate(DirectPdfPreflightLocation {
+                page_index: Some(page_index),
+                ..Default::default()
+            });
+            inspection.check(page_dimension(tree.page_width, true).map(|_| ()));
+            inspection.check(page_dimension(tree.page_height, false).map(|_| ()));
+        }
+        Ok(inspection.report)
+    }
 }
 
 /// PDF 내보내기 폰트 설정.
@@ -1002,7 +2070,7 @@ fn remap_bfchar_block(block: &mut [u8]) {
             Some(t) => t,
             None => continue,
         };
-        let mapped = crate::renderer::composer::pua_to_text_surface(&text);
+        let mapped = crate::renderer::composer::body_text_surface(&text);
         if mapped.as_ref() == text.as_str() {
             continue;
         }
@@ -1110,13 +2178,48 @@ pub fn svg2pdf_to_chunk(
     svg2pdf::to_chunk(tree, conversion)
 }
 
+/// The outcome of a requested page in the SVG compatibility backend.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SvgPdfPageStatus {
+    EmbeddingEnabled,
+    PathsRequested,
+    PathsFallback,
+    SkippedSubsetError,
+}
+
+/// Page numbers in this report are zero based. `request_index` refers to the
+/// input slice, so callers can map selections, duplicates and reordered pages.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SvgPdfPageReport {
+    pub request_index: usize,
+    pub output_index: Option<usize>,
+    pub status: SvgPdfPageStatus,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub struct SvgPdfExport {
+    pub bytes: Vec<u8>,
+    pub pages: Vec<SvgPdfPageReport>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct ConvertedSvgPage {
+    chunk: pdf_writer::Chunk,
+    svg_ref: pdf_writer::Ref,
+    status: SvgPdfPageStatus,
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn convert_page_chunk<F>(
     tree: &usvg::Tree,
     embed_text: bool,
     page_index: usize,
     to_chunk: &mut F,
-) -> Result<Option<(pdf_writer::Chunk, pdf_writer::Ref)>, String>
+) -> Result<Option<ConvertedSvgPage>, String>
 where
     F: FnMut(
         &usvg::Tree,
@@ -1124,7 +2227,15 @@ where
     ) -> Result<(pdf_writer::Chunk, pdf_writer::Ref), svg2pdf::ConversionError>,
 {
     match to_chunk(tree, embed_text) {
-        Ok(ok) => Ok(Some(ok)),
+        Ok((chunk, svg_ref)) => Ok(Some(ConvertedSvgPage {
+            chunk,
+            svg_ref,
+            status: if embed_text {
+                SvgPdfPageStatus::EmbeddingEnabled
+            } else {
+                SvgPdfPageStatus::PathsRequested
+            },
+        })),
         Err(err) => match classify_svg2pdf_page_error(&err, embed_text, false) {
             Svg2pdfPageIsolation::Fatal => Err(format!("SVG→chunk 변환 실패: {:?}", err)),
             Svg2pdfPageIsolation::RetryWithoutEmbedText => {
@@ -1133,7 +2244,11 @@ where
                     page_index + 1
                 );
                 match to_chunk(tree, false) {
-                    Ok(ok) => Ok(Some(ok)),
+                    Ok((chunk, svg_ref)) => Ok(Some(ConvertedSvgPage {
+                        chunk,
+                        svg_ref,
+                        status: SvgPdfPageStatus::PathsFallback,
+                    })),
                     Err(err2) => match classify_svg2pdf_page_error(&err2, false, true) {
                         Svg2pdfPageIsolation::SkipPage => {
                             eprintln!(
@@ -1217,11 +2332,31 @@ where
         bool,
     ) -> Result<(pdf_writer::Chunk, pdf_writer::Ref), svg2pdf::ConversionError>,
 {
-    svgs_to_pdf_with_links_and_to_chunk(
+    svgs_to_pdf_with_report_and_to_chunk(svg_pages, export_options, to_chunk)
+        .map(|export| export.bytes)
+}
+
+/// Injection point to verify the report for svg2pdf conversion failures.
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub fn svgs_to_pdf_with_report_and_to_chunk<F>(
+    svg_pages: &[String],
+    export_options: &PdfExportOptions,
+    to_chunk: F,
+) -> Result<SvgPdfExport, String>
+where
+    F: FnMut(
+        &usvg::Tree,
+        bool,
+    ) -> Result<(pdf_writer::Chunk, pdf_writer::Ref), svg2pdf::ConversionError>,
+{
+    svgs_to_pdf_annotations_impl(
         svg_pages,
         &vec![Vec::new(); svg_pages.len()],
         export_options,
         to_chunk,
+        &[],
+        &[],
     )
 }
 
@@ -1242,8 +2377,67 @@ pub fn svgs_to_pdf_with_links_and_to_chunk<F>(
     svg_pages: &[String],
     links: &[Vec<super::hyperlinks::PdfLink>],
     export_options: &PdfExportOptions,
-    mut to_chunk: F,
+    to_chunk: F,
 ) -> Result<Vec<u8>, String>
+where
+    F: FnMut(
+        &usvg::Tree,
+        bool,
+    ) -> Result<(pdf_writer::Chunk, pdf_writer::Ref), svg2pdf::ConversionError>,
+{
+    svgs_to_pdf_annotations_impl(svg_pages, links, export_options, to_chunk, &[], &[])
+        .map(|export| export.bytes)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn svgs_to_pdf_with_annotations(
+    svg_pages: &[String],
+    links: &[Vec<super::hyperlinks::PdfLink>],
+    destinations: &[Vec<super::hyperlinks::PdfNamedDestination>],
+    options: &PdfExportOptions,
+) -> Result<Vec<u8>, String> {
+    svgs_to_pdf_with_annotations_report(svg_pages, links, destinations, options)
+        .map(|export| export.bytes)
+}
+
+/// Export the PDF and report which requested pages and text modes made it into the file.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn svgs_to_pdf_with_annotations_report(
+    svg_pages: &[String],
+    links: &[Vec<super::hyperlinks::PdfLink>],
+    destinations: &[Vec<super::hyperlinks::PdfNamedDestination>],
+    options: &PdfExportOptions,
+) -> Result<SvgPdfExport, String> {
+    svgs_to_pdf_with_document_navigation(svg_pages, links, destinations, &[], options)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn svgs_to_pdf_with_document_navigation(
+    svg_pages: &[String],
+    links: &[Vec<super::hyperlinks::PdfLink>],
+    destinations: &[Vec<super::hyperlinks::PdfNamedDestination>],
+    outline: &[PdfOutlineEntry],
+    options: &PdfExportOptions,
+) -> Result<SvgPdfExport, String> {
+    svgs_to_pdf_annotations_impl(
+        svg_pages,
+        links,
+        options,
+        svg2pdf_to_chunk,
+        destinations,
+        outline,
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn svgs_to_pdf_annotations_impl<F>(
+    svg_pages: &[String],
+    links: &[Vec<super::hyperlinks::PdfLink>],
+    export_options: &PdfExportOptions,
+    mut to_chunk: F,
+    destinations: &[Vec<super::hyperlinks::PdfNamedDestination>],
+    outline: &[PdfOutlineEntry],
+) -> Result<SvgPdfExport, String>
 where
     F: FnMut(
         &usvg::Tree,
@@ -1282,6 +2476,7 @@ where
     }
 
     let mut page_datas: Vec<PageData> = Vec::new();
+    let mut page_reports = Vec::with_capacity(svg_pages.len());
 
     for (page_index, svg) in svg_pages.iter().enumerate() {
         let svg_with_fallback = apply_pdf_font_options(svg, export_options);
@@ -1303,11 +2498,24 @@ where
         // [Task #2264] 텍스트 임베드(폰트 서브셋)가 PDF 변환 메모리의 지배항이다.
         // `embed_text=false` 면 글리프를 path 로 변환해 서브셋 경로를 통째로 건너뛴다.
         // [#3773] SubsetError 는 페이지 단위로 격리한다.
-        let Some((chunk, svg_ref)) =
-            convert_page_chunk(&tree, export_options.embed_text, page_index, &mut to_chunk)?
+        let Some(ConvertedSvgPage {
+            chunk,
+            svg_ref,
+            status,
+        }) = convert_page_chunk(&tree, export_options.embed_text, page_index, &mut to_chunk)?
         else {
+            page_reports.push(SvgPdfPageReport {
+                request_index: page_index,
+                output_index: None,
+                status: SvgPdfPageStatus::SkippedSubsetError,
+            });
             continue;
         };
+        page_reports.push(SvgPdfPageReport {
+            request_index: page_index,
+            output_index: Some(page_datas.len()),
+            status,
+        });
 
         let dpi_ratio = 72.0 / 96.0; // 96 DPI → 72 pt
         let w = tree.size().width() * dpi_ratio;
@@ -1347,9 +2555,46 @@ where
         renumbered_chunks.push(renumbered);
     }
 
+    let (page_destinations, destination_names) = super::hyperlinks::exported_destinations(
+        destinations,
+        page_datas.iter().map(|page| page.source_index),
+    );
     // PDF 생성
     let mut pdf = Pdf::new();
-    pdf.catalog(catalog_ref).pages(page_tree_ref);
+    let destinations_ref = alloc.bump();
+    let outline_ref = super::pdf_outline::write_svg_outline(
+        &mut pdf,
+        &mut alloc,
+        outline,
+        page_datas
+            .iter()
+            .map(|page| page.source_index)
+            .zip(page_refs.iter().copied()),
+    );
+    let mut catalog = pdf.catalog(catalog_ref);
+    catalog.pages(page_tree_ref).destinations(destinations_ref);
+    if let Some(outline_ref) = outline_ref {
+        catalog.outlines(outline_ref);
+    }
+    catalog.finish();
+    {
+        let mut named = pdf.destinations(destinations_ref);
+        for (index, page) in page_datas.iter().enumerate() {
+            for destination in &page_destinations[index] {
+                named
+                    .insert(pdf_writer::Name(
+                        super::hyperlinks::pdf_destination_key(&destination.name).as_bytes(),
+                    ))
+                    .page(page_refs[index])
+                    .xyz(
+                        (destination.x * 0.75) as f32,
+                        page.height - (destination.y * 0.75) as f32,
+                        None,
+                    );
+            }
+        }
+        named.finish();
+    }
     pdf.pages(page_tree_ref)
         .count(page_refs.len() as i32)
         .kids(page_refs.iter().copied());
@@ -1366,6 +2611,8 @@ where
             &links[pd.source_index],
             f64::from(pd.width) / 0.75,
             f64::from(pd.height) / 0.75,
+            &destination_names,
+            pd.source_index,
         );
         let annotation_refs: Vec<_> = page_links.iter().map(|_| alloc.bump()).collect();
         let mut page = pdf.page(page_ref);
@@ -1393,10 +2640,35 @@ where
                 ))
                 .page(page_ref)
                 .border(0.0, 0.0, 0.0, None);
-            annotation
-                .action()
-                .action_type(pdf_writer::types::ActionType::Uri)
-                .uri(pdf_writer::Str(link.uri.as_bytes()));
+            use crate::model::hyperlink::{classify_destination, LinkDestinationKind};
+            let mut action = annotation.action();
+            match classify_destination(&link.uri) {
+                Some(LinkDestinationKind::DocumentAnchor) => {
+                    action
+                        .action_type(pdf_writer::types::ActionType::GoTo)
+                        .destination_named(pdf_writer::Name(
+                            super::hyperlinks::pdf_destination_key(&link.uri[1..]).as_bytes(),
+                        ));
+                }
+                Some(LinkDestinationKind::RelativeFile | LinkDestinationKind::LocalFile)
+                    if !link.uri.to_ascii_lowercase().starts_with("file:") =>
+                {
+                    action.action_type(pdf_writer::types::ActionType::Launch);
+                    action
+                        .file_spec()
+                        .path(pdf_writer::Str(link.uri.as_bytes()))
+                        .unic_file(pdf_writer::TextStr(&link.uri));
+                }
+                Some(_) => {
+                    let uri = super::hyperlinks::export_uri(&link.uri)
+                        .ok_or("invalid PDF link destination")?;
+                    action
+                        .action_type(pdf_writer::types::ActionType::Uri)
+                        .uri(pdf_writer::Str(uri.as_bytes()));
+                }
+                None => return Err("invalid PDF link destination".into()),
+            }
+            action.finish();
             annotation.finish();
         }
 
@@ -1421,7 +2693,10 @@ where
     // [#3824] 텍스트 표면만 표준 코드포인트로 맞춘다 — 렌더 결정은 불변.
     let mut bytes = pdf.finish();
     remap_pua_in_tounicode(&mut bytes);
-    Ok(bytes)
+    Ok(SvgPdfExport {
+        bytes,
+        pages: page_reports,
+    })
 }
 
 /// Record PageLayerTree pages directly into a native Skia PDF document.
@@ -1451,48 +2726,156 @@ pub fn layer_trees_to_pdf_with_links(
     links: &[Vec<super::hyperlinks::PdfLink>],
     options: &DirectPdfExportOptions,
 ) -> Result<Vec<u8>, String> {
-    if links.len() != layer_trees.len() {
-        return Err("PDF 페이지와 링크 목록의 길이가 다릅니다".into());
-    }
-    const CSS_PX_TO_PDF_POINT: f64 = 72.0 / 96.0;
-    const MAX_PDF_PAGE_DIMENSION_POINTS: f64 = 14_400.0;
+    layer_trees_to_pdf_with_annotations(
+        layer_trees,
+        links,
+        &vec![Vec::new(); layer_trees.len()],
+        options,
+    )
+}
 
-    if layer_trees.is_empty() {
-        return Err("direct PDF export requires at least one page".to_string());
-    }
-    if !options.raster_dpi.is_finite() || options.raster_dpi <= 0.0 {
-        return Err(format!(
-            "invalid direct PDF raster dpi: {}",
-            options.raster_dpi
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
+pub fn layer_trees_to_pdf_with_annotations(
+    layer_trees: &[crate::paint::PageLayerTree],
+    links: &[Vec<super::hyperlinks::PdfLink>],
+    destinations: &[Vec<super::hyperlinks::PdfNamedDestination>],
+    options: &DirectPdfExportOptions,
+) -> Result<Vec<u8>, String> {
+    layer_trees_to_pdf_with_source_pages(layer_trees, links, destinations, &[], options)
+        .map_err(|failure| failure.to_string())
+}
+
+/// Direct recording with source page numbers in selection order.
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
+pub fn layer_trees_to_pdf_with_source_pages(
+    layer_trees: &[crate::paint::PageLayerTree],
+    links: &[Vec<super::hyperlinks::PdfLink>],
+    destinations: &[Vec<super::hyperlinks::PdfNamedDestination>],
+    source_pages: &[u32],
+    options: &DirectPdfExportOptions,
+) -> Result<Vec<u8>, DirectPdfFailure> {
+    layer_trees_to_pdf_with_document_navigation(
+        layer_trees,
+        links,
+        DirectPdfNavigation {
+            destinations,
+            outline: &[],
+            source_pages,
+        },
+        options,
+    )
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
+pub(crate) struct DirectPdfNavigation<'a> {
+    pub(crate) destinations: &'a [Vec<super::hyperlinks::PdfNamedDestination>],
+    pub(crate) outline: &'a [PdfOutlineEntry],
+    pub(crate) source_pages: &'a [u32],
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
+pub(crate) fn layer_trees_to_pdf_with_document_navigation(
+    layer_trees: &[crate::paint::PageLayerTree],
+    links: &[Vec<super::hyperlinks::PdfLink>],
+    navigation: DirectPdfNavigation<'_>,
+    options: &DirectPdfExportOptions,
+) -> Result<Vec<u8>, DirectPdfFailure> {
+    let mut output = Vec::new();
+    write_layer_trees_pdf_with_annotations(
+        layer_trees,
+        links,
+        navigation,
+        options,
+        &mut output,
+        || {
+            crate::renderer::skia::SkiaLayerRenderer::new()
+                .with_font_paths(options.font_paths.as_slice())
+        },
+    )?;
+    check_complete_pdf(&output)
+        .map_err(|error| DirectPdfFailure::new(DirectPdfFailureStage::Output, error))?;
+    Ok(output)
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
+pub(crate) fn write_layer_trees_pdf_with_annotations(
+    layer_trees: &[impl std::borrow::Borrow<crate::paint::PageLayerTree>],
+    links: &[Vec<super::hyperlinks::PdfLink>],
+    navigation: DirectPdfNavigation<'_>,
+    options: &DirectPdfExportOptions,
+    output: &mut impl std::io::Write,
+    create_renderer: impl FnOnce() -> crate::renderer::skia::SkiaLayerRenderer,
+) -> Result<(), DirectPdfFailure> {
+    let DirectPdfNavigation {
+        destinations,
+        outline,
+        source_pages,
+    } = navigation;
+    if links.len() != layer_trees.len() {
+        return Err(DirectPdfFailure::new(
+            DirectPdfFailureStage::Input,
+            "PDF 페이지와 링크 목록의 길이가 다릅니다",
         ));
     }
+    if !source_pages.is_empty() && source_pages.len() != layer_trees.len() {
+        return Err(DirectPdfFailure::new(
+            DirectPdfFailureStage::Input,
+            "PDF 페이지와 원본 쪽 번호 목록의 길이가 다릅니다",
+        ));
+    }
+    use direct_pdf_validation::CSS_PX_TO_PDF_POINT;
 
-    let page_dimension = |value: f64, label: &str| -> Result<f32, String> {
-        let points = value * CSS_PX_TO_PDF_POINT;
-        if !points.is_finite() || points <= 0.0 {
-            return Err(format!("invalid direct PDF page {label}: {value}"));
-        }
-        if points > MAX_PDF_PAGE_DIMENSION_POINTS {
-            return Err(format!(
-                "direct PDF page {label} exceeds {MAX_PDF_PAGE_DIMENSION_POINTS} points: {points}"
-            ));
-        }
-        Ok(points as f32)
+    if layer_trees.is_empty() {
+        return Err(DirectPdfFailure::rejected(
+            DirectPdfPreflightReason::EmptyDocument,
+            "direct PDF export requires at least one page".into(),
+        ));
+    }
+    if !options.raster_dpi.is_finite() || options.raster_dpi <= 0.0 {
+        return Err(DirectPdfFailure::rejected(
+            DirectPdfPreflightReason::InvalidRasterDpi,
+            format!("invalid direct PDF raster dpi: {}", options.raster_dpi),
+        ));
+    }
+    let with_page = |error: DirectPdfFailure, page_index| {
+        error.with_page(page_index, source_pages.get(page_index).copied())
     };
 
     let page_sizes = layer_trees
         .iter()
         .enumerate()
         .map(|(page_index, tree)| {
-            validate_direct_pdf_tree(tree, page_index)?;
+            let tree = tree.borrow();
+            validate_direct_pdf_tree(tree, page_index).map_err(|issue| {
+                with_page(
+                    DirectPdfFailure::rejected(issue.reason, issue.message),
+                    page_index,
+                )
+            })?;
+            let dimensions = |value, width| {
+                direct_pdf_validation::page_dimension(value, width).map_err(|issue| {
+                    with_page(
+                        DirectPdfFailure::rejected(issue.reason, issue.message),
+                        page_index,
+                    )
+                })
+            };
             Ok((
-                page_dimension(tree.page_width, "width")?,
-                page_dimension(tree.page_height, "height")?,
+                dimensions(tree.page_width, true)?,
+                dimensions(tree.page_height, false)?,
             ))
         })
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect::<Result<Vec<_>, DirectPdfFailure>>()?;
 
+    let (outline_root, outline_tags) = super::pdf_outline::skia_outline(outline, layer_trees);
+    let outline_mode = if outline_root.is_some() {
+        skia_safe::pdf::Outline::StructureElementHeaders
+    } else {
+        skia_safe::pdf::Outline::None
+    };
     let metadata = skia_safe::pdf::Metadata {
+        outline: outline_mode,
+        structure_element_tree_root: outline_root,
         title: options.title.clone().unwrap_or_default(),
         author: options.author.clone().unwrap_or_default(),
         subject: options.subject.clone().unwrap_or_default(),
@@ -1502,45 +2885,94 @@ pub fn layer_trees_to_pdf_with_links(
         raster_dpi: Some(options.raster_dpi),
         ..Default::default()
     };
-    let renderer = crate::renderer::skia::SkiaLayerRenderer::new()
-        .with_font_paths(options.font_paths.as_slice());
-    let mut output = Vec::new();
-
+    let (page_destinations, destination_names) =
+        super::hyperlinks::exported_destinations(destinations, 0..layer_trees.len());
+    let renderer = create_renderer().for_pdf();
     {
-        let mut document = skia_safe::pdf::new_document(&mut output, Some(&metadata));
-        for ((tree, &(width, height)), links) in
-            layer_trees.iter().zip(page_sizes.iter()).zip(links)
+        let mut document = skia_safe::pdf::new_document(output, Some(&metadata));
+        for (page_index, ((tree, &(width, height)), links)) in layer_trees
+            .iter()
+            .zip(page_sizes.iter())
+            .zip(links)
+            .enumerate()
         {
+            let tree = tree.borrow();
             let mut page = document.begin_page((width, height), None);
             let canvas = page.canvas();
             canvas.clear(skia_safe::Color::WHITE);
             canvas.scale((CSS_PX_TO_PDF_POINT as f32, CSS_PX_TO_PDF_POINT as f32));
             renderer
-                .render_page_to_canvas_strict(canvas, tree, options.raster_dpi / 96.0)
-                .map_err(|error| format!("direct PDF page replay failed: {error}"))?;
-            for link in super::hyperlinks::page_links(links, tree.page_width, tree.page_height) {
-                let r = link.rect;
-                let mut uri = link.uri.into_bytes();
-                uri.push(0); // Skia URL annotation payload는 NUL 종료 문자열이다.
-                canvas.annotate_rect_with_url(
-                    skia_safe::Rect::from_xywh(
-                        r.x as f32,
-                        r.y as f32,
-                        r.width as f32,
-                        r.height as f32,
-                    ),
-                    &skia_safe::Data::new_copy(&uri),
+                .render_pdf_page_to_canvas(
+                    canvas,
+                    tree,
+                    options.raster_dpi / 96.0,
+                    outline_tags.get(page_index).filter(|tags| !tags.is_empty()),
+                )
+                .map_err(|error| {
+                    with_page(
+                        DirectPdfFailure::new(
+                            DirectPdfFailureStage::Replay,
+                            format!("direct PDF page replay failed: {error}"),
+                        ),
+                        page_index,
+                    )
+                })?;
+            for destination in &page_destinations[page_index] {
+                let mut name =
+                    super::hyperlinks::pdf_destination_key(&destination.name).into_bytes();
+                name.push(0);
+                canvas.annotate_named_destination(
+                    (destination.x as f32, destination.y as f32),
+                    &skia_safe::Data::new_copy(&name),
                 );
+            }
+            for link in super::hyperlinks::page_links(
+                links,
+                tree.page_width,
+                tree.page_height,
+                &destination_names,
+                page_index,
+            ) {
+                let r = link.rect;
+                let rect = skia_safe::Rect::from_xywh(
+                    r.x as f32,
+                    r.y as f32,
+                    r.width as f32,
+                    r.height as f32,
+                );
+                if let Some(anchor) = link.uri.strip_prefix('#') {
+                    let mut name = super::hyperlinks::pdf_destination_key(anchor).into_bytes();
+                    name.push(0);
+                    canvas.annotate_link_to_destination(rect, &skia_safe::Data::new_copy(&name));
+                } else {
+                    let mut uri = super::hyperlinks::export_uri(&link.uri)
+                        .ok_or_else(|| {
+                            with_page(
+                                DirectPdfFailure::new(
+                                    DirectPdfFailureStage::Replay,
+                                    "invalid PDF link destination",
+                                ),
+                                page_index,
+                            )
+                        })?
+                        .into_bytes();
+                    uri.push(0); // Skia URL annotation payload는 NUL 종료 문자열이다.
+                    canvas.annotate_rect_with_url(rect, &skia_safe::Data::new_copy(&uri));
+                }
             }
             document = page.end_page();
         }
         document.close();
     }
+    Ok(())
+}
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
+pub(crate) fn check_complete_pdf(output: &[u8]) -> Result<(), String> {
     if !output.starts_with(b"%PDF-") || !output.windows(5).any(|window| window == b"%%EOF") {
         return Err("Skia direct PDF writer returned an incomplete document".to_string());
     }
-    Ok(output)
+    Ok(())
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -1860,32 +3292,36 @@ endbfchar <DB80DEB1>";
         use crate::renderer::render_tree::{BoundingBox, RectangleNode};
         use crate::renderer::{GradientFillInfo, ShapeStyle};
 
-        let bbox = BoundingBox::new(0.0, 0.0, 96.0, 96.0);
-        let gradient = GradientFillInfo {
-            gradient_type: 1,
-            angle: 0,
-            center_x: 50,
-            center_y: 50,
-            colors: vec![0x000000ff, 0x00ff0000],
-            positions: vec![0.0, 1.0],
-        };
-        let tree = crate::paint::PageLayerTree::with_profile(
-            96.0,
-            96.0,
-            LayerNode::leaf(
-                bbox,
-                None,
-                vec![PaintOp::rectangle(
+        // Type 2 now has bounded exact radial admission. The approximate
+        // cone and SkSL square gradients remain unsupported by Direct PDF.
+        for gradient_type in [3, 4] {
+            let bbox = BoundingBox::new(0.0, 0.0, 96.0, 96.0);
+            let gradient = GradientFillInfo {
+                gradient_type,
+                angle: 0,
+                center_x: 50,
+                center_y: 50,
+                colors: vec![0x000000ff, 0x00ff0000],
+                positions: vec![0.0, 1.0],
+            };
+            let tree = crate::paint::PageLayerTree::with_profile(
+                96.0,
+                96.0,
+                LayerNode::leaf(
                     bbox,
-                    RectangleNode::new(0.0, ShapeStyle::default(), Some(Box::new(gradient))),
-                )],
-            ),
-            RenderProfile::Print,
-        );
+                    None,
+                    vec![PaintOp::rectangle(
+                        bbox,
+                        RectangleNode::new(0.0, ShapeStyle::default(), Some(Box::new(gradient))),
+                    )],
+                ),
+                RenderProfile::Print,
+            );
 
-        let error = layer_trees_to_pdf(&[tree]).unwrap_err();
-        assert!(error.contains("gradient fill"), "unexpected error: {error}");
-        assert!(error.contains("use the svg backend"));
+            let error = layer_trees_to_pdf(&[tree]).unwrap_err();
+            assert!(error.contains("gradient fill"), "unexpected error: {error}");
+            assert!(error.contains("use the svg backend"));
+        }
     }
 
     #[cfg(feature = "native-skia")]

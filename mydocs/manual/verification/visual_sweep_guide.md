@@ -2,12 +2,19 @@
 kind: guide
 status: active
 canonical: mydocs/manual/verification/visual_verification_governance.md
-last_verified: 2026-10-05
+last_verified: 2026-11-24
 ---
 
-# PDF/SVG visual sweep 가이드
+# PDF/PNG visual sweep 가이드
 
 ## 목적
+
+일반 사용자·외부 contributor는 변경 범위의 일반 시각 검증과 증적 제출을 수행한다.
+**조판 영향 PR의 편람 HWPX Native 383쪽 검사는 일반 기여자에게도 적용한다.** 필요한 글꼴은
+지원 웹폰트 공급 경로를 사용할 수 있다. **정본 보호 TSV 전체의 특별 하락 금지 검증은 통합 담당
+collaborator·maintainer의 추가 책임이다.** 일반 기여자에게 비공개 기준 글꼴 보유·설치나
+이 특별 검증 전체의 재현을 요구하지 않는다.
+일반 90%·쪽수·내용 보존·페이지별 98% px 회귀 조건의 적용 범위는 유지한다.
 
 조판·렌더링 영향 변경은 실제 소비 경로 기준으로 Native/fresh WASM Visual Sweep·페이지별 TSV를
 반드시 산출한다. 편집 command·parser·model·serializer도 적용 대상이 될 수 있다.
@@ -16,11 +23,33 @@ last_verified: 2026-10-05
 해결 불가능한 실제 글꼴 차이는 아래 [PR 제출 예외](#해결-불가능한-글꼴의-pr-제출-예외)로 90% 미만이어도 제출할 수 있다.
 쪽수·페이지 분할 변경은 전체 문서를 비교하며 평균값·높은 페이지 선별로 미달을 숨기지 않는다.
 기준 PDF는 [원본 저장 버전에 맞는 한컴 Print 출력](../mcp_hwp2024Convert_usage.md#기준-pdf-인쇄-계약)을 따른다.
-MCP는 저장 제품에 따라 engine 2020/2024를 명시하고, 수동 출력도 PDF 저장/내보내기 대신 인쇄를 쓴다.
-TSV·실행 로그·중간 JSON은 ignored `output/pr-review/<id>/`에 보존하고 Git에 커밋하지 않는다.
+공식 대조 자료는 같은 원본을 Windows 데스크톱 **한컴 2020 또는 2024의 `Hancom PDF`
+프린터로 인쇄(Print)**한 PDF를 기본으로 사용한다. 실제 제품·버전·프린터·출력 경로를 확인한다.
+MCP가 인쇄 오류로 대체 저장한 PDF는 [한컴 Print 버그 예외](visual_verification_governance.md#한컴-print-오류-시-mcp-대체-저장본-수용)를 적용한다.
+웹한글기안기, Cairo, `Microsoft Print to PDF`, 위 예외에 해당하지 않는 PDF 저장·내보내기, 다른 한컴 버전의
+출력은 출처를 명시한 참고 자료로 활용한다.
+Cairo는 원본 저장 제품에 맞는 MCP 엔진으로, `Creator: Hwp 2022`는 MCP 2024로 다시
+인쇄한 후 전쪽을 비교한다.
+[기준 PDF 출처와 재출력](../pr_review/visual_fixture_evidence.md#35-시각-검증-원칙)을 따른다.
+새 기준 PDF를 만들거나 기존 쌍의 출처를 확인할 때는
+[Print 영수증 작성·대조 절차](../mcp_hwp2024Convert_usage.md#print-영수증을-남기고-다시-확인하기)에
+따라 생성 기록과 원본·PDF의 SHA-256을 대조한다. MCP 대체 저장본은
+[대체 저장 응답 보존 절차](../mcp_hwp2024Convert_usage.md#인쇄-오류-시-pdf-대체-저장본-확인)를 따른다.
+작업 중 TSV·실행 로그·중간 JSON은 ignored `output/pr-review/<id>/`에 보존한다.
+최종 제출용 TSV는 PR 본문에 전체 원문을 넣거나, 본문 크기 제한 시 원본 asset의 링크로 제출한다.
+아래 [본문 삽입·저장소 링크](#tsv-원문-본문-삽입과-저장소-링크)를 따른다. 실행 로그·중간 JSON은 Git에 커밋하지 않는다.
+**50 MiB(52,428,800바이트) 이상 기준 PDF는 로컬에만 보관하고 PR에 포함하지 않는다.**
+파일의 출처·바이트 수·SHA-256·전체 쪽수·명령과 전쪽 TSV·대표 PNG를 남기며,
+[대용량 PDF 보존 규칙](../pr_review/visual_fixture_evidence.md#원본-fixture와-기준-pdf-보존)을 따른다.
 
-`scripts/visual_sweep.py`는 rhwp가 만든 SVG/render tree와 한컴 기준 PDF를 비교해
+`scripts/visual_sweep.py`는 rhwp가 만든 PNG/render tree와 한컴 기준 PDF를 비교해
 문항 흐름 drift, frame overflow, 줄 순서 겹침 같은 후보를 자동으로 찾는 보조 도구다.
+
+RGBA·LA·팔레트 PNG의 투명 영역은 **흰 종이 위에 합성한 RGB**로 비교한다.
+실루엣, overlay, compare/review와 내용 분석이 같은 해석을 사용한다. 불투명 RGB 픽셀,
+좌표·DPI·2px 반경·색상 임계값은 유지한다. 실행/실루엣 manifest의 `image_decoding`에는
+흰 배경과 디코더 helper의 SHA-256을 기록한다. 과거 TSV와 비교할 때도 양쪽 PNG를 같은
+디코더 버전으로 다시 측정하며, 보이는 잉크의 차이를 투명도 보정으로 면제하지 않는다.
 
 이 도구는 메인테이너의 최종 시각 판정을 대체하지 않는다. 대신 다음을 빠르게 확인한다.
 
@@ -38,15 +67,118 @@ TSV·실행 로그·중간 JSON은 ignored `output/pr-review/<id>/`에 보존하
 - **명시적 SVG clip이 glyph 근사 band의 상·하단을 2px 이상 부분 절단하는 후보**
 - **구조 heuristic에 걸리지 않는 glyph·PUA·제품명 표시 차이**의 review 후보
 
+### MCP가 PDF 인쇄 오류로 대체 저장한 경우
+
+1. 성공 상태·다운로드 응답에서 같은 job ID·요청 엔진과 `pdf_output_mode`·`comment`를 확인하고
+   [거버넌스의 수용 조건](visual_verification_governance.md#한컴-print-오류-시-mcp-대체-저장본-수용)을 충족하는지 판정한다.
+2. 저장본의 실제 파일·해시·쪽수와 전쪽 래스터화 결과를 확인한다. 구조 검사는 OLE 차트의
+   모양·내용·미세 간격까지 보증하지 않으므로 알려진 오류 영역도 직접 판독한다.
+3. 「한컴 Print 버그 예외 — MCP PDF 대체 저장본」과 응답의 `comment` 원문을 review에 남기고
+   그 PDF를 기존 비교 명령의 기준 PDF로 지정한다. 실제 엔진에 맞는 `--compat`와
+   rhwp의 `print` 프로필을 유지한다.
+4. 같은 저장본으로 base·후보의 전쪽 Native/fresh WASM TSV와 대표 review·overlay를 산출한다.
+   기존 일치율·쪽수·내용 보존·확대 판독 기준에 따라 검증을 계속한다.
+
+### 기여자 공통 보호 검사
+
+조판 영향 PR은 변경 대상 자체의 전쪽 검증과 편람 HWPX Native 전쪽 검증에 더해 아래 공통 검사도
+최종 제출 source에서 실행한다. 공개 시스템 글꼴·등록 웹폰트가 있는 Linux 환경과 Windows 기본 글꼴을 추가한 환경에서
+Native/fresh WASM의 재현을 확인한 짧은 보호 문서를 사용한다. 원본·독립 Print PDF는 이미
+저장소에 있으므로 다시 출력하거나 MCP로 변환하지 않는다.
+
+| 문서 | 검사 범위 | 전체 쪽수 |
+| --- | --- | ---: |
+| `samples/re-03-latin-only-hancom.hwp` | 라틴 본문 폭과 줄바꿈 | 1 |
+| `mydocs/pr/assets/issue_8371/angle-narrow/angle-2400.hwpx` | 좁은 셀의 한글·숫자·괄호 줄바꿈 | 1 |
+| `samples/pic-crop-01.hwp` | 그림 자르기와 테두리 | 1 |
+| `samples/shape-group-02.hwp` | 그룹 도형의 위치·윤곽·채움 | 1 |
+
+대응 PDF·SHA·compat·쪽수는 [`contributor_visual_gate.json`](../../../scripts/data/contributor_visual_gate.json)에
+고정되어 있다. 기존 [정본 보호 TSV](../../pr/assets/visual-protected-baseline/final.tsv)의 같은 입력·PDF·backend
+행을 선택하며, 표본을 삭제하거나 해당 행을 낮춰 통과시키지 않는다.
+공개 환경의 등록 근거와 OS 글꼴 의존 문서의 차이는 [이슈 #9101 증적](../../pr/assets/issue_9101/README.md)에 기록한다.
+
+#### 실행과 제출물
+
+Visual Sweep의 Python 의존성과 Chrome을 [로컬 환경 절차](../pr_review/local_validation.md)에 따라
+준비한다. Native는 `native-skia`로 빌드하고 WASM은 같은 source의 fresh 최적화 package를 사용한다.
+공용 `target/pr-review`에서 이미 준비했다면 다시 빌드하지 않는다. 저장소 루트에서 실행한다.
+
+```bash
+venv/bin/python scripts/visual_sweep_contributor.py \
+  --rhwp-bin target/pr-review/release-test/rhwp \
+  --wasm-pkg pkg \
+  --out output/pr-review/<검증명>/contributor-gate
+```
+
+Windows에서는 준비한 Python과 Native `.exe`의 실제 경로를 같은 인수로 전달한다.
+macOS·Windows도 해당 OS에 설치된 로컬 글꼴을 사용할 수 있으며, 미설치 글꼴은 기존 등록
+웹폰트 공급 경로로 준비한다. 비공개 기준 글꼴를 설치하거나 다른 OS의 글꼴 파일을
+복사하도록 요구하지 않는다. 글꼴 파일을 Git·배포물에 추가하지 않는다. 이 등록의 OS 글꼴 실험은
+Linux에서 정품 Windows 기본 글꼴을 추가한 측정이며, Windows/macOS에서 직접 실행한 증거는 아니다.
+
+검사는 Native와 WASM을 모두 실행하고 각 문서의 전체 페이지를 측정한다. 실루엣 CLI는
+공식 실행계획을 최초 준비한 뒤 `--silhouette-only --resume`으로 실행한다. 중단 후에는 같은
+명령·출력 위치로 재개하며, source·입력·PDF·글꼴·package 조건이 바뀌면 새 출력 위치를 사용한다.
+쪽 선택·영역 제외·글꼴 예외로 공통 범위를 줄일 수 없다.
+
+- `contributor-gate.json`: 8개 실행의 판정, 실행 파일/package 신원, 명령·로그·TSV·대표 이미지 경로.
+- `<document_id>/<native|wasm>/document/silhouette.tsv`: 두 backend의 전체 페이지 TSV 원본.
+- `<document_id>/<native|wasm>/{review,overlay}/`: 측정한 PNG를 그대로 사용한 대표 이미지 두 종류.
+
+종료 코드 0과 `status=passed`를 확인한다. 누락·실행 실패·측정 불가·쪽수 불일치 또는
+페이지별 raw 90% 미만은 실패다. 여기에 등록된 문서는 정본의 공식 두 자리 raw 표시값보다
+하락해도 실패한다. 등록 시 네 문서 모두 Native/WASM 100.00%이며 평균 상승으로 상쇄하지 않는다.
+정본 전체에 대한 메인터너의 특별 보호 의무는 그대로 유지한다.
+
+전체 Native/WASM TSV 원본과 대표 review·overlay를 [PR 증적 제출](#tsv-원문-본문-삽입과-저장소-링크)
+규칙에 따라 첨부한다. 대표 이미지의 글꼴 모양·굵기·미세 간격도 직접 확인한다.
+100.00%는 서로 다른 작은 글자가 2px 반경 안에 있다는 뜻일 수도 있으므로 직접 판독을 대체하지 않는다.
+예를 들어 공개 Helvetica 대체에서 굵기·장평이 달랐던 `body-list-typed-hwp.hwp`와
+기본 Arial이 필요했던 `control-styles-hwp.hwp`는 이 공개 공통 대상에 포함하지 않았다.
+이 표본들의 통과를 변경 문서 전체의 통과로 보고하지 않는다.
+
+#### OS 기본 글꼴과 추가 설치 글꼴의 구분
+
+기여자의 로컬 글꼴에는 해당 OS가 제공하는 기본 글꼴도 포함한다. 다음은 2026-11-16에
+공식 목록으로 확인한 주요 검증 후보이며, 모든 OS의 공통 기본 글꼴이라는 뜻은 아니다.
+
+| 환경 | OS 제공 글꼴의 주요 예 | 기본 설치와 구분할 조건 |
+| --- | --- | --- |
+| macOS Sequoia/Tahoe | Arial, Helvetica, Helvetica Neue, Times New Roman, Courier New, Palatino, Apple SD Gothic Neo, AppleGothic, AppleMyungjo | Apple의 system font·downloadable·document support 분류를 확인한다. 목록에 있다는 이유만으로 다운로드 완료를 가정하지 않는다. |
+| Windows 10/11 Desktop | Arial, Times New Roman, Courier New, 맑은 고딕(Malgun Gothic), Palatino Linotype | 바탕·굴림·돋움·궁서와 각 Che 계열은 Korean Supplemental Fonts다. 한국어 기능 설치 여부를 확인한다. |
+| Ubuntu 24.04 Desktop | `fonts-dejavu-core` 의존성, `fonts-liberation`, `fonts-noto-cjk`, `fonts-noto-core`, `fonts-ubuntu` 권장 패키지 | 권장 패키지 생략·최소/서버 설치에서는 같은 구성을 보장하지 않는다. 다른 Linux 배포판에도 이 목록을 일괄 적용하지 않는다. |
+
+근거: [Apple System Fonts](https://developer.apple.com/fonts/system-fonts/),
+[macOS Tahoe 목록](https://support.apple.com/en-ie/122869),
+[Windows 10](https://learn.microsoft.com/en-us/typography/fonts/windows_10_font_list)·
+[Windows 11 목록](https://learn.microsoft.com/en-us/typography/fonts/windows_11_font_list),
+[Windows 추가 글꼴 조건](https://learn.microsoft.com/en-us/windows/deployment/windows-missing-fonts),
+[Ubuntu Desktop 패키지 구성](https://packages.ubuntu.com/noble/ubuntu-desktop).
+
+같은 이름도 OS·버전별 프로그램이 다를 수 있다. macOS의 `Palatino`와 Windows의
+`Palatino Linotype`, AppleMyungjo와 바탕을 같은 파일·동일 측정 조건으로 취급하지 않는다.
+공식 목록은 공급 가능성의 근거이고 실제 설치·선택의 증거는 실행 환경의 face·스타일·경로·해시다.
+macOS는 Font Book의 설치/다운로드 상태, Windows는 글꼴과 언어 추가 기능, Linux는 설치 패키지와
+`fc-list`의 실제 파일을 대조한다. 로컬 글꼴이 없으면 등록 웹폰트 경로를 사용하고 전쪽 TSV로
+다시 확인한다. 다른 OS의 글꼴 복사나 글꼴 바이너리의 PR 첨부를 요구하지 않는다.
+
 ### PDF와 같은 인쇄 프로필
 
-Visual Sweep의 Native SVG는 글꼴 공급 방식과 관계없이 `export-svg --profile print`로,
-fresh WASM SVG는 `renderPageSvgWithProfile(page, 'print')`로 생성한다. 빈 누름틀의
+Visual Sweep은 기본 `--rasterizer png`에서 Native `export-png --profile print`와
+fresh WASM `renderPageToCanvasFilteredWithProfile(page, canvas, scale, 'all', 'print')`를
+사용한다. Native는 Skia로 직접 래스터화해 Chrome이 필요 없고, WASM은 작업자마다
+Chrome·탭·문서를 한 번 준비해 재사용한다. 두 경로 모두 페이지 SVG를 만들지 않는다.
+명시적인 `--rasterizer svg` 진단은 종전 Native `export-svg --profile print`와
+WASM `renderPageSvgWithProfile(page, 'print')`를 유지한다. 빈 누름틀의
 편집 화면 안내문은 PDF에 표시되지 않으므로 두 출력에서 제외한다. 누름틀에 실제로
 입력된 본문은 인쇄 내용이어서 그대로 비교한다. 같은 인쇄 규칙으로 투명 테두리 등
 다른 편집 화면 전용 표시도 제외하며, 문서의 쪽수·본문 줄·표·그림을 비교 대상에서
 가리지 않는다. `run_manifest.json`의 `comparison_profile`과 WASM
-`wasm/manifest.json`의 `comparisonProfile`로 사용한 프로필을 확인한다.
+`wasm-export-complete.json`의 `comparisonProfile`로 사용한 프로필을 확인한다.
+`provenance.raster_backend`는 `native-skia`, `wasm-canvas2d`, 또는 `svg-webfont`/`svg-rsvg`다.
+서로 다른 backend의 PNG·점수는 동일 출력으로 취급하지 않으며 backend가 바뀌면
+`--resume`은 이전 증적을 거부한다. 점수가 통과해도 같은 영역의 직접 판독이 필요하다.
 
 이는 낮은 점수의 본문 영역을 마스킹하는 예외가 아니다. 변경 전 화면 프로필의
 PNG는 인쇄 프로필 실행의 점수·증적과 섞지 않고 새 출력에서 전체 영향을 다시
@@ -59,12 +191,91 @@ PNG는 인쇄 프로필 실행의 점수·증적과 섞지 않고 새 출력에�
 같은 원문을 지정한 한컴 엔진으로 다시 PDF 출력해 용지 크기·글자 크기·대표 PNG를
 대조하고, 여전히 다른 쪽은 시각 보류와 출력 구현 범위로 기록한다(#6778).
 
+### 기준 Print와 같은 조판 세대
+
+`--compat 2022|2024`로 실제 기준 PDF를 출력한 한컴의 조판 세대를 명시한다.
+2020/2022 Print는 `--compat 2022`, 2024 Print는 `--compat 2024`다.
+기본값은 2022이며 원문의 확장자·파일명·저장 연도로 자동 선택하지 않는다.
+PDF 출력 이력의 engine·실제 제품을 먼저 확인한다. 세대가 다른 기존 점수를
+현재 대상의 검증으로 사용하지 않고 같은 세대에서 다시 출력한다.
+
+Native SVG와 render tree, fresh WASM과 Native font policy에 같은 값을 전달한다.
+WASM은 `setHangul2024Compat`를 페이지 수 조회 전에 적용하므로 현재 소스로
+web package를 빌드해야 한다. API가 없는 과거 bundle은 검증을 중단한다.
+`run_manifest.json`의 `provenance.layout_generation`과 WASM
+`wasm/manifest.json`의 `layoutGeneration`을 확인한다. 다른 세대의 산출물은
+`--resume`으로 섞을 수 없다. 자세한 세대 근거는
+[CLI 조판 세대](../cli_commands.md#조판-세대---compat)를 따른다.
+
+직접 PNG 비교는 기준 PDF의 `Creator`가 `Hwp 2022`이고 `Producer`가
+`Hancom PDF`이면 고색수 불투명 PNG의 RGB555 변환을 자동 적용한다. 같은 원본을
+한컴 2020에서 인쇄하면 원래 RGB를 사용한 것이 확인됐다. 두 경우의 조판 세대는
+`--compat 2022`다. Native와 WASM에 같은 설정을 전달하며, 판단에 사용한 PDF
+메타데이터는 실행 기록에 보존한다.
+
+### PDF 래스터의 물리 DPI와 출력 버퍼
+
+PDF 기준 PNG는 용지의 point 좌표에 양 축 동일한 `dpi/72` 행렬을 적용한다.
+출력 버퍼만 `ceil(page_points*dpi/72)`로 할당하고, 올림한 정수 너비·높이에 맞춰
+용지 전체를 다시 늘리지 않는다. PDFium의 `FPDF_RenderPageBitmapWithMatrix`가
+원본 회전·CropBox의 display matrix 뒤에 이 물리 배율을 결합하며, 기존 RGB·흰 배경·
+annotation 표시·text/image/path antialias 계약은 유지한다.
+
+정책은 `pdfium_smooth_rgb_exact_dpi_v2`다. 이전 `pdfium_smooth_rgb_v1`의 PNG·TSV는
+소수 픽셀 크기의 용지를 축별로 늘렸을 수 있으므로 새 정책의 결과와 섞지 않는다.
+동일한 입력·독립 PDF·RHWP producer 신원을 확인한 기존 RHWP PNG를 재사용하더라도,
+base와 후보의 PDF PNG·TSV·overlay·review는 양쪽 모두 같은 새 정책에서 생성한다.
+이전 증거를 보존하고 정책·helper·실행 라이브러리 SHA를 기록한다. 래스터의 DPI 보정을
+RHWP 조판 개선으로 바꾸어 보고하지 않는다. 실루엣 임계값·2px·제출 gate는 유지한다.
+
+## 페이지별 TSV와 PR 재검토 필수 조건
+
+조판·렌더링에 영향을 주는 변경은 **검증 대상 각 문서의 전체 페이지 TSV를 먼저 산출**한다.
+`silhouette_raw_match_percent`(2px 이웃 관용 내용 실루엣 일치율)를 페이지별로 확인하며,
+**한 페이지라도 90% 미만이면 PR을 재검토한다.** 평균값이나 대표 페이지의 높은 점수로
+미달 쪽을 상쇄하지 않는다. 정확히 90%는 자동 검사 하한을 충족한다.
+제출 전에는 Native·fresh WASM 전쪽에서 조판·렌더링 차이를 98% 이상으로 보정하고, 가능한 쪽은
+100%까지 개선한다. 동일한 글꼴을 확보해 적용할 수 없어 그 차이만 남은 쪽은
+[페이지별 제출 판정](visual_verification_governance.md#페이지별-tsv와-pr-재검토-필수-조건)에 따라 근거를 기록한다.
+
+`re_review_required` 상태에서는 새 PR 생성과 열린 PR의 승인·통합을 보류한다.
+작성자는 원본·독립 한컴 Print PDF·overlay를 대조해 원인을 수정하고 새 head에서 다시 산출한다.
+누락·측정 불가·전체 쪽수 불일치도 보류 조건이다. 모든 페이지가 90% 이상이어도
+변경 영역의 수식·미세 간격을 확대 판독한 뒤 완료 여부를 판단한다.
+
+아래 [TSV 산출 명령](#실루엣-보조값만-빠르게-tsv-산출)을 먼저 실행한다. 전체 페이지 TSV에는
+`--page`·`--pages`를 지정하지 않는다. 대표 PNG 생성에만 페이지 선택을 사용한다.
+기여자는 전체 Native TSV·fresh WASM TSV 원본을 모두 산출·첨부하고 대표 PNG를 함께 제출한다.
+해결 불가능한 실제 글꼴 차이는 [정식 예외 계약](#해결-불가능한-글꼴의-pr-제출-예외)으로만 처리한다.
+
 ## 실루엣 보조값만 빠르게 TSV 산출
 
 `--silhouette-only`는 기존과 같은 2px 관용 실루엣 계산식으로 `silhouette.tsv`를
 저장한다. compare·overlay·review PNG와 상세 구조 분석은 생성하지 않는다.
-원문 입력 시 비교용 SVG/PDF raster는 필요하므로 생성하며, 이미 있는 PNG는
+기본 경로는 비교용 Native/WASM PNG와 PDF raster를 생성하며, 이미 있는 PNG는
 `--png-pair`로 재사용해 원문 export·raster 작업도 생략할 수 있다.
+행정업무운영 편람 HWPX의 Native 383쪽 기준 비교는 일반 실행에 자동 포함되지 않는다.
+**조판에 영향을 주는 변경이 포함된 PR은 일반 기여자를 포함하여 제출 전에 최종 head의
+편람 HWPX Native 383쪽 검증을 통과해야 한다.** 정본 보호 검증으로 같은 head·Native Skia·
+원본·기준 Print PDF·조판 세대·96 DPI·2px raw 실루엣의 전쪽 결과를 확보했다면 그 TSV와
+실행 기록을 편람 증적으로 사용한다. 해당 결과가 없으면 `--handbook-gate`를 별도로 지정하거나
+다른 대상 실행에 추가한다. 지원 웹폰트를 사용할 수 있다.
+두 경로 모두 383쪽 전체의 90% 하한 및 [정본 보호 TSV](../../pr/assets/visual-protected-baseline/final.tsv)의
+편람 HWPX Native 페이지별 하락 검사를 적용한다. 미달·누락·쪽수 불일치이면 제출을 보류한다.
+실행 head·명령·결과와 TSV를 검증 기록에 남긴다. 상세 기준은
+[로컬 사전 검증](../pr_review/local_validation.md)을 따른다.
+편람 PDF 130쪽(TSV `page=130`, 인쇄 쪽 번호 122)의 알려진 WMF 렌더링 차이는 100%
+일치 대상으로 삼지 않는다. 2026-11-07 실제 raw는 HWP/HWPX의 Native·fresh WASM 모두
+**99.96%**이며 경계 보정 후 보조값은 99.97%다. **나머지 382쪽은 네 결과 모두 raw
+100.00%다.** 일반 기여자에게도 적용되는 편람 검증은 HWPX Native의 이 페이지별 보호값을 유지한다.
+130쪽은 raw 99.96% 대비 하락 여부를 확인하고 실제
+raw·review·overlay를 보존한다. [130쪽 검토 범위](../pr_review/local_validation.md#편람-130쪽의-wmf-렌더링-차이)를 따른다.
+실행이 중단되면 같은 명령에 `--resume`을 추가해 이어간다. Native와 fresh WASM은
+완료한 쪽 묶음의 입력·실행 환경과 산출물 해시를 검사한 뒤 재사용하며, 완료되지 않은
+묶음만 다시 출력한다. `--png-pair`는 완료한 쪽의 PNG 해시와 계산 환경을 검사해
+미완료 쪽만 계산한다. 원본·PDF·실행 파일·글꼴·코드가 바뀌면 기존 결과를 섞지 않고
+재개를 거부한다. 중간 상태는 `run_state=incomplete`로 남고 최종 TSV는 전부 완료한 뒤
+기록된다. 새로운 조건으로 측정할 때는 `--resume` 없이 새 출력 경로를 사용한다.
 
 ```bash
 python3 scripts/visual_sweep.py --silhouette-only \
@@ -75,30 +286,44 @@ python3 scripts/visual_sweep.py --silhouette-only \
 ```bash
 python3 scripts/visual_sweep.py --silhouette-only \
   --hwp "samples/<원문>.hwp" --pdf "pdf/<기준>.pdf" --key "<key>" \
-  --rhwp-bin target/pr-review/release-test/rhwp --dpi 96 \
+  --rhwp-bin target/pr-review/debug/rhwp --compat 2022 --dpi 96 \
   --out "output/<실행>-native-scores"
 ```
 
 위 예시의 `<...>`는 실제 경로·이름으로 바꾼다. 현재 코드로 web package를 새로 빌드한 뒤
 fresh WASM도 같은 입력·기준 PDF·DPI·글꼴 환경으로 실행한다.
+원본이 연결 그림을 사용하면 WASM 명령에 `--linked-image <그림 경로>`를 그림마다
+반복해 실제 파일을 공급한다. 파일명과 SHA-256은 실행 기록에 남으며 그림 영역을
+가리거나 비교에서 제외하지 않는다. macOS에서 다른 호스트의 검증을 이어갈 때는
+[macOS 외부 연결 그림 공급](#macos-외부-연결-그림-공급)의 경로 확인 절차를 따른다.
 
 ```bash
 python3 scripts/visual_sweep.py --silhouette-only \
   --hwp "samples/<원문>.hwp" --pdf "pdf/<기준>.pdf" --key "<key>" \
-  --rhwp-bin target/pr-review/release-test/rhwp --wasm-pkg pkg --dpi 96 \
+  --rhwp-bin target/pr-review/debug/rhwp --wasm-pkg pkg --compat 2022 --dpi 96 \
   --out "output/<실행>-wasm-scores"
 ```
 
 원문 입력 결과는 `output/<실행>-native-scores/<key>/silhouette.tsv` 및 WASM 대응 경로에,
 `--png-pair` 결과는 지정한 `--out` 바로 아래에 저장된다. 각 TSV를 스프레드시트에서 탭 구분으로
-열어 `page`별 `tolerant_content_match_percent`를 Native/WASM 간 대조하고, `below_90`과
+열어 `page`별 `silhouette_raw_match_percent`를 Native/WASM 간 대조하고, `below_90`과
 최저값을 확인한다. 이 값은 **실루엣 일치율 보조값**이며 전체 렌더링 정확도나 구조 일치율이 아니다.
+
+실행 로그의 JSON 요약은 대상 `key`, 비교 쪽수 `pages`, 소수 둘째 자리 표시 최저값
+`minimum`, raw 미대응 픽셀이 실제로 0인 쪽수 `exact100`을 보여 준다. 페이지별 정수
+미대응은 `silhouette_manifest.json`의 `silhouette_raw_unmatched_pixels`에서 확인한다.
+기존 PDF는 `--pdf`로 그대로 지정하며 PDF를 다시 변환하지 않는다. 검증용 시스템 글꼴이
+필요하면 `--font-path`를 디렉터리마다 지정하고, 동일한 매핑은 `--font-environment`로
+전달한다. 전체 로그는 예를 들어 `> output/<실행>.log 2>&1`로 보관한다.
 
 검증 대상 전체 문서에서 Native와 fresh WASM TSV를 각각 먼저 산출하고,
 비교 쪽수·최저 일치율·90% 미만/누락 쪽을 결과보고와 PR 본문에 기록한다.
 WASM은 같은 원문·PDF에 `--wasm-pkg pkg`와 검증한 `--rhwp-bin`을 명시한다.
-원문 전체 쪽수는 Native `native-export.json`의 `pageCount`, WASM `wasm/manifest.json`의
+원문 전체 쪽수는 Native `native-export.json`의 `pageCount`, WASM `wasm-export-complete.json`의
 `pageCount`와 독립 PDF 메타데이터를 별도로 대조한다. 선택 raster 개수를 전체 쪽수로 쓰지 않는다.
+일반 실행과 `--silhouette-only`는 Native/WASM export 메타데이터와 `pdfinfo`의 전체 쪽수를
+`pr_review_gate.document_page_counts`에 기록한다. 선택 쪽의 점수가 모두 90% 이상이어도
+전체 쪽수가 다르면 `page_count_mismatch=true`, `re_review_required`로 판정한다.
 기존 `--png-pair`는 양쪽 번호 누락을 거부하지만 원문에 몇 쪽이 있어야 하는지는 입증하지 않는다.
 
 미달/구조 차이 쪽과 대표 변경 경계의 PNG만 일반 모드 `--pages`로 추가 생성한다.
@@ -109,6 +334,22 @@ WASM은 같은 원문·PDF에 `--wasm-pkg pkg`와 검증한 `--rhwp-bin`을 명�
 
 TSV의 첫 세 열은 `page`, `tolerant_content_match_percent`, `below_90`이며,
 `silhouette_raw_match_percent`, `silhouette_boundary_reconciled_pixels`를 뒤에 함께 기록한다.
+**90% gate·devel 대비 하락·98% 제출·98% px 회귀 판정은 모두 `silhouette_raw_match_percent`를 쓴다.**
+98% 제출 및 px 회귀 기준은 TSV에 표시된 소수 둘째 자리 값으로 판정하고 `98.00`부터 충족한다.
+`below_90`도 raw 기준이다. 첫 번째 점수 열의 색상 경계 보정값은 진단용이며 판정을 대신하지 않는다.
+TSV의 일치율은 소수점 셋째 자리에서 반올림해 둘째 자리까지 표시한다. `100.00`은 실제 값이
+정확히 100%라는 뜻이 아니며, `90.00`으로 표시된 쪽도 원래 값이 90% 미만이면 `below_90=1`이다.
+overlay와 review PNG의 판정값은 동일한 입력의 `silhouette_raw_match_percent`를 소수점 둘째 자리까지 표시한다.
+색상 경계가 보정된 픽셀이 있으면 다음 줄에 진단용 보정 일치율과 보정 픽셀 수, 남은 불일치 픽셀 수를
+표시한다. 범례의 회색은 RGB 차이가 overlay 색상 허용 범위 안에 들어왔다는 뜻이다.
+예를 들어 회색값 231과 239는 overlay에서 회색으로 보이지만 내용 마스크의 232 경계를 사이에 두므로
+raw와 진단용 일치율이 다르게 나올 수 있다.
+정확한 점수와 90% gate 및 일반 devel 대비 하락 판정에는 같은 실행의
+`silhouette_manifest.json`에 기록된 페이지별 정밀값을 사용한다.
+단, collaborator·maintainer의 [정본 보호 TSV 비교](visual_verification_governance.md#정본-보호-tsv의-공식-표시값-보존)는
+해당 정본이 지정한 공식 두 자리 표시값으로 상승·동일 여부를 판정한다. 일반 사용자·외부 contributor에게
+비공개 기준 글꼴 설치나 이 특별 보호 검증의 재현을 요구하지 않는다.
+raw도2px 이웃을 허용하며, RGB까지 동일해야 하는 엄격 픽셀 지표와는 다르다.
 232 이진화 경계가 유색 PDF 픽셀을 빈 영역으로 오판하는 경우를 구분하기 위해 원값을 보존한다.
 내용 마스크232·2px 반경은 유지하며, 원래 불일치 픽셀 중 같은 위치 양쪽 모두 흰 배경
 (모든 RGB 채널244 이상)이 아니고 RGB 최대 차이가 고정32 이내이면 내용의 존재가 일치한다.
@@ -122,10 +363,162 @@ TSV의 첫 세 열은 `page`, `tolerant_content_match_percent`, `below_90`이며
 현재 코드로 출력했다는 증명이 아니므로 원래 실행의 source/build provenance를 함께 확인한다.
 일반 PNG checkpoint를 사용하는 `--resume`과는 함께 실행하지 않는다.
 
-90% 미만이면 TSV를 남기고 exit 1로 끝난다. 모두 90% 이상이어도 이 모드의
-PR 판정은 `not_evaluated`다. 전체 쪽수, 각주·문단 소속, 누락·중복은 별도로 확인하고,
+90% 미만이거나 전체 쪽수가 다르면 TSV를 남기고 exit 1로 끝난다.
+모두 90% 이상이고 확인한 전체 쪽수도 같아도 이 모드의 PR 판정은 `not_evaluated`다.
+각주·문단 소속, 누락·중복은 별도로 확인하고,
 문제가 있는 쪽은 일반 실행으로 review PNG를 생성해 직접 검토한다.
 실루엣 보조값만으로 PR 승인이나 회귀 fixture 적합성을 판정하지 않는다.
+
+### 같은 출력으로 다시 계산하거나 중단 후 재개하기
+
+| 단계 | 재사용할 때 대조할 입력·근거 |
+|---|---|
+| 기준 PDF 래스터 | 독립 Print PDF의 바이트와 쪽 번호, DPI, PDFium·래퍼·래스터 정책, 글꼴 등 실제 실행 조건. PDF가 같아도 다른 래스터 조건의 PNG는 새로 생성한다. |
+| rhwp 쪽 출력 | 원본과 연결 자원, 실행물 또는 WASM 패키지, 실제 backend·profile·런타임·공급 글꼴, 출력 설정과 쪽. 새 실행물은 다시 렌더링한다. |
+| PNG 비교 | 같은 쪽의 두 PNG 해시, 비교 구현·제외 영역·설정·이미지 디코딩 환경. 새 지표로 재채점할 때는 보관한 PNG로 새 출력 경로에 실행한다. |
+
+`--resume`은 같은 실행 조건에서 중단된 계산을 잇는다. 기존 `run_manifest.json`과
+쪽 체크포인트가 검사하는 범위는 경로마다 다르다. 특히 호스트에 암묵적으로 설치된 글꼴이나
+브라우저 환경까지 같다고 추정해 다른 머신의 체크포인트를 이식하지 않는다.
+`--png-pair`는 호출자가 지정한 이미지 쌍을 사용하므로 원본·기준 PDF의 대응과 쪽 범위는
+호출자가 확인한다. 이미지 디코딩 기록에는 Pillow 버전·네이티브 모듈 SHA-256과 zlib 버전도
+포함된다. 이전 형식의 체크포인트는 새 출력 경로에서 다시 계산한다.
+
+#### CI에서 얻은 이미지와 실행물
+
+GitHub Actions 결과를 참조할 때는 저장소, workflow, run ID, attempt, 실제 생산 job과
+검증한 Git tree를 고정한다. 빌드 기록으로 패키지와 해당 SHA를 연결하고 실제 실행물
+digest를 대조한다. PR의 head와 테스트에 사용한 임시 merge tree가 다를 수 있다.
+재실행으로 attempt가 바뀌면 artifact와 job의 소속을 다시 확인한다.
+
+예를 들어 [devel의 Frontend package gates](https://github.com/edwardkim/rhwp/actions/runs/44270213909/job/134684787521)가 올린
+`frontend-canvas-evidence`의 `browser-baseline-report.json`에는 8개 샘플의 0번 쪽을
+`screen`으로 캡처한 Canvas2D·CanvasKit 결과가 들어 있다. 개별 행에서
+`documentDigest`, `page`, `actualBackend`, `actualProfile`, surface·fallback 및 PNG
+SHA-256을 확인한다. 이 자료의 용도는 브라우저 backend 비교다. 독립 한컴 Print 충실도에는
+같은 원본·쪽에 대한 Print 출력과 정답 PDF가 필요하다.
+[문서 변경 PR의 CI](https://github.com/edwardkim/rhwp/actions/runs/44747381421)는 merge tree
+증거만 게시했다. 생략·실패·만료한 쪽이나 job은 미측정으로 취급한다.
+
+### upstream devel 기준 TSV와 후보 TSV 비교
+
+위 Native/fresh WASM 명령을 기준 SHA의 producer와 후보 SHA의 producer로 각각 실행한다.
+동일 원본·PDF·글꼴·backend·Print profile·compat·DPI로 문서 전쪽을 비교하며, output은
+`output/pr-review/<id>/base/{native,wasm}`와 `head/{native,wasm}`처럼 분리한다.
+`page`별 `silhouette_raw_match_percent`의 **기준−후보가 2%p를 초과하면 90% 이상이어도
+PR을 재검토한다.** Native/WASM 교차 비교나 다른 backend 점수의 혼합은 허용하지 않는다.
+원 소수값·십진수 연산·누락 판정·직접 판독·review 기록은
+[devel 대비 실루엣 하락 재검토](visual_verification_governance.md#upstream-devel-대비-페이지별-실루엣-하락-재검토)를 따른다.
+현재 자동90% gate 또는 `not_evaluated`만으로 이 비교를 완료했다고 쓰지 않는다.
+
+### 시각 검증의 글꼴 선택 순서
+
+Native와 fresh WASM 시각 검증에서는 **TTF → TTC → OTF → 대체 글꼴** 순서로 공급할
+글꼴을 선택한다. 각 단계에서 문서의 글꼴 이름·언어 슬롯과 실제 face를 대조한다.
+일치하는 face가 없거나 해당 face에 필요한 글리프가 없으면 다음 단계를 확인한다.
+선택한 파일명과 SHA-256을 기록하고 TTC는 컬렉션 내 face 인덱스도 기록한다.
+양쪽 backend의 실제 글리프 선택은 [동명 글꼴 확인](#동명-글꼴과-실제-사용-글리프-확인) 절차로 확인한다.
+
+이미 확정한 비교를 재현할 때는 기록된 공급 프로그램을 사용한다. 이 순서에 따라 공급 프로그램을
+바꾼 경우에는 같은 파일과 face를 기준·후보 양쪽에 공급하고 새 경로에서 두 결과를 다시 산출한다.
+
+### 정본 보호 문서의 글꼴 공급 재현
+
+정본 보호 전쪽을 비교하는 collaborator·maintainer는 실행 환경에 관계없이
+[공식 글꼴 공급 자료](../../verification/protected-font-supply/README.md)를 따른다.
+문서 key와 backend로 `manifest.json`의 조건을 선택해 공급 방식과 환경 JSON을 적용한다.
+파일명·프로그램 SHA·face와 실제 선택 기록을 대조한다. 일반 기여자에게 비공개 글꼴 확보를 요구하지 않는다.
+
+Native·fresh WASM 모두 매니페스트의 `excluded_filename_suffixes`와 `excluded_sha256`를 공급 전에
+검사하고, 실제 선택 기록도 대조한다. `RHWPLegacyEquation-Original.otf`와 `HYHWPEQ.TTF` 1.10은
+파일명 변경이나 링크를 거친 경우에도 SHA-256으로 제외한다.
+검증 환경과 추가 실행 범위는 [정본 보호 TSV의 공식 표시값 보존](visual_verification_governance.md#정본-보호-tsv의-공식-표시값-보존)을 따른다.
+
+manifest 최상위의 `accepted_sha256_pairs`는 공통 허용 쌍이고, 문서 항목의 같은 필드는 해당 문서에만 적용한다.
+문서별 허용 쌍은 `scripts/check_protected_font.py --document <문서 key>`로 확인한다.
+기준과 후보에는 같은 파일을 같은 순서로 공급하고, 실제 사용한 SHA-256을 기록한다.
+
+이 대체 해시 등록과 검증 산출물 보존 절차는 정본 보호 문서에만 적용한다.
+전쪽 비교를 통과한 대체 해시는 공급 `manifest.json`의 해당 보호 문서 항목에 등록한다.
+대체 해시 확인을 위한 파일별 상세 SHA-256, 쪽별 비교 결과 등 실행 JSON과 로그는
+`output/pr-review/<작업명>/`에만 보존한다. `protected-font-supply/records/`에는 이 실행 산출물을 추가하지 않는다.
+
+글꼴 공급·설정이 바뀌면 새 output에서 같은 조건의 고정 base와 후보를 전쪽 비교한다.
+Rust 회귀의 [최소 글꼴 환경](../pr_review/local_validation.md#회귀-테스트의-최소-글꼴-환경)을
+보호 문서 시각 비교에 적용하지 않는다. 같은 호스트의 base에서도 하락했다는 사실이나
+OS 차이를 보호 기준 통과 사유로 쓰지 않는다.
+
+#### 동명 글꼴과 실제 사용 글리프 확인
+
+전쪽 실행 전에 공식 공급 목록과 Native의 실제 선택 기록, fresh WASM의 `font-catalog.json`·
+`wasm-export-complete.json`을 대조한다. 초기 준비와 paint 중 추가 등록을 모두 확인한다.
+파일명·설치 목록·적재 성공만으로 특정 문자의 실제 공급 프로그램을 확정하지 않는다.
+
+차이가 난 쪽은 독립 Print와 review·overlay에서 같은 글리프의 윤곽·전진·원점을 확인한다.
+원본의 글꼴 ID·언어 슬롯과 실제 프로그램을 대응시키고, 같은 이름의 다른 버전이나 누락된
+프로그램을 구분한다. 공급 내역이 개수·집계 해시로만 남아 있으면 실제 파일 목록부터 복구한다.
+조건을 바로잡은 뒤 영향을 받는 문서를 양쪽 backend에서 전쪽 재검증한다.
+
+글꼴·render tree·기준 PDF가 같은데 브라우저 래스터 결과가 다르면 Chrome 버전과
+CDP `SystemInfo.getInfo`의 `gpu.featureStatus`를 함께 확인한다. 소프트웨어 재생이 필요하면
+`VISUAL_SWEEP_CHROME`의 실행 wrapper에 `--disable-gpu`를 지정하고 base와 후보를 같은 조건으로
+다시 산출한다. 원 GPU 결과도 보존하며 다른 실행의 쪽별 최고값을 합치지 않는다.
+
+기준·후보 빌드의 고정과 재사용은 [최신 devel 비교용 빌드 보존](../pr_review/local_validation.md#최신-devel-비교용-빌드-보존)을
+따른다. 로컬 `devel`이 최신 `upstream/devel`과 일치하면 기본 작업공간에서 빌드하고 기준을 `output`에
+고정한다. 실제 변경 경계의 출력으로 각 산출물의 소유를 확인한 뒤 시각 비교에 사용한다.
+
+##### 글꼴 공급이 바뀐 경우의 대표 쪽 진단
+
+공급 환경을 변경했다면 대표 쪽에서 기존 전쪽 명령과 같은 인자를 사용하되 `--page N`과 새
+`--out`을 지정한다. 해당 프로세스의 `RHWP_REVIEW_FONT_GLYPH`에는 확인할 문자 하나를 설정한다.
+Native는 대표 쪽의 실제 fallback 선택을 기록한다. WASM은 그 문자가 포함된 Canvas 그리기의 CSS
+글꼴 요청과, 같은 브라우저에서 해당 문자·스타일로 별도 요소를 그렸을 때 CDP가 보고한 face를
+기록한다. 경로로 그리는 글자나 관측 없는 글자는 직접 확대 판독한다.
+
+~~~sh
+python3 scripts/review_font_preflight.py visual --document <공식-key> --part <대표-쪽-실행>/silhouette-parts/pNNNN-NNNN --record <검토-output>/reference-fonts.json
+python3 scripts/review_font_preflight.py visual --document <공식-key> --part <재측정-쪽-실행>/silhouette-parts/pNNNN-NNNN --against <검토-output>/reference-fonts.json
+~~~
+
+기준 관측은 같은 backend에서 실제 출력과 선택 기록을 확인한 뒤 보존한다. 공급 파일을
+공식 매니페스트와 대조하고, 불일치는 전쪽 시작 전 진단에 사용한다. 환경별 하한·독립 Print 판독·
+최종 후보 전쪽 검사와 글꼴 예외 판정은 기존 절차를 따른다. 전쪽 실행 전에 진단용 글리프 환경 변수를 해제한다.
+
+### macOS 외부 연결 그림 공급
+
+Linux·Windows에서 사용한 검증 명령이나 manifest를 Mac으로 옮길 때는 연결 그림의
+파일명·실제 바이트를 확인한 뒤 **Mac에서 읽을 수 있는 경로**로 지정한다. 다른 호스트의
+`/home/<사용자>/...`·드라이브 경로를 그대로 사용하지 않는다. 문서의 원본 참조 문자열을
+고치거나 임의 그림으로 대체하지 않으며, 같은 basename의 원본 파일과 SHA-256을 대조한다.
+원본 파일을 확보하지 못하면 그림 누락 상태를 통과로 처리하지 않는다.
+
+아래는 저장소 루트에서 `hwp3-sample10.hwp`의 연결 그림 3개를 공급하는 예다.
+`$PWD`를 사용하므로 특정 사용자명이나 설치 위치에 의존하지 않는다. 다른 문서는 실제로
+요청한 연결 그림 목록으로 바꾸며, 기존 검증을 재현할 때는 manifest의 `linked_images`도
+글꼴 환경·입력·PDF와 함께 이관한다. 글꼴 설정만 복사하고 그림 공급을 빠뜨리지 않는다.
+
+```bash
+shasum -a 256 samples/oracle.gif samples/rdb02.gif samples/s1.jpg
+
+venv/bin/python scripts/visual_sweep.py --silhouette-only \
+  --file-target sample10 samples/hwp3-sample10.hwp pdf/issue8371/hwp3-sample10-2020.pdf \
+  --rhwp-bin "$PWD/target/pr-review/release-test/rhwp" --wasm-pkg "$PWD/pkg" \
+  --linked-image "$PWD/samples/oracle.gif" \
+  --linked-image "$PWD/samples/rdb02.gif" \
+  --linked-image "$PWD/samples/s1.jpg" \
+  --compat 2022 --dpi 96 --page-workers 8 \
+  --out output/pr-review/sample10-macos-wasm
+```
+
+`--linked-image`는 WASM 직접 PNG 출력에 사용하는 실제 그림 공급 옵션이다. Native 출력도
+같은 원본 그림에 접근할 수 있는지 확인하고, 양쪽의 원본 파일 해시를 일치시킨다. 생성한
+manifest의 `linked_images`에서 공급 파일을 확인하고 `wasm-export-complete.json`의 해당 쪽
+PNG 기록으로 출력 완료를 확인한다. 그림이 있는 페이지의 raw PNG·review·overlay도 실제로 판독한다.
+파일 공급은 그림 영역을
+제외하는 `--linked-image-exclusions`와 구분하며, 경로 문제를 제외 영역으로 숨기지 않는다.
+진단에 `--pages 1`을 추가할 수 있지만 그 결과를 전쪽 검증으로 기록하지 않는다.
+공급 조건이 달라졌으면 새 output 경로에서 측정하고 기존 조건의 `--resume` 결과를 섞지 않는다.
 
 ## PR review 실루엣 gate
 
@@ -133,8 +526,49 @@ PR 판정은 `not_evaluated`다. 전체 쪽수, 각주·문단 소속, 누락·�
 Native/fresh WASM 최저 일치율이 90% 미만이거나 측정 불가이면 회귀를 추가하지 않고 출력을 먼저
 개선한다. 쪽수 검사는 전체 페이지를 비교하며 평균값·글꼴 예외로 이 조건을 면제하지 않는다.
 
+실패한 기존 회귀도 **원본 입력 출력 보정 → 관련 모든 페이지의 Native/fresh WASM 일치율 90% 이상
+확인 → 필요한 검사 변경** 순서를 따른다. 절대 px 좌표·고정 px 영역 대신 문단·줄·개체의 소유·순서·
+보존·포함·겹침 관계로 검사한다. 다만 **완료된 페이지**의 Native/fresh WASM `silhouette_raw_match_percent`가 각각98% 이상이고 독립 PDF와 직접 확대 판독을 마쳤으면 해당 쪽의 독립 기대 좌표를
+±2px 허용 오차로 고정할 수 있다. 다른 페이지까지98% 이상일 필요는 없으며 관계 검사도 유지한다.
+양쪽 raw가 소수 둘째 자리에서 각각 100.00%로 표시되는 페이지는 같은 직접 판독·독립 좌표
+조건을 충족하면 ±1px도 선택할 수 있다. 100.00% 표시만으로 검사 추가나 전쪽 검사를
+의무화하지 않는다.
+[페이지별 px 회귀 조건](../pr_review/visual_fixture_evidence.md#완료-페이지의-98-이상-실루엣과-px-좌표-회귀)을 따른다. 상세 절차는
+[기존 기대값 재검토](../pr_review/visual_fixture_evidence.md#기존-회귀-테스트의-기대값-재검토)를 따른다.
+
+현재 브랜치에서 전쪽 Native/fresh WASM 최저 90% 이상·독립 PDF 쪽수 일치·직접 판독을
+확인한 문서는 실패 검사를 먼저 재검토한다. **쪽수 검사도 포함**하며, 잘못된 px·고정 영역·과거
+쪽수 핀은 문단·줄·개체 소속, 내용 순서·보존·포함·겹침 관계로 수정한다. 정확한 독립 기대값은
+유지하고 구현을 고친다. 이미 보정한 문서는 과거 base 미달이나 이슈 등록만으로 제거하지 않는다.
+
+전쪽 Native/fresh WASM 검증과 직접 판독을 마친 **현재 보정 대상 문서**는 기존 회귀가
+통과 중이어도 그 문서를 사용하는 절대 px 좌표·고정 영역 검사를 확인하고 관계 검사로
+바꾼다. 위 페이지별 98% 이상·직접 판독 조건을 충족한 쪽의 ±2px 좌표 검사는 유지·추가할 수 있다.
+대상 문서의 원본 경로를 따라 검사·공용 corpus 참조를 확인하며 다른 문서로 범위를
+확장하지 않는다. 기존 검사 함수 안에서 쪽 소속·내용 순서·누락·중복·포함·겹침을 보호하고,
+독립 PDF 쪽수 대조에는 대응 내용 보존을 함께 검사한다. 원본 글자모양·셀 속성에서 계산한
+크기와 실제 줄·개체의 포함 또는 비율 관계는 유지할 수 있다. 소스 단위를 px로 환산했다는
+이유만으로 이 원본 계약을 제거하지 않는다. 변경 보고에는 기존에 이미 관계 검사였던 범위,
+실제로 교체한 핀, 새로 보완한 내용 관계와 재사용한 시각 증거를 구분해 기록한다.
+
+미달 문서는 **같은 원본·같은 미해결 범위가 기존 이슈에 등록되어 있는지 먼저 확인**한다.
+등록되어 있으면 제거 전 검사 모듈 전체를 helper와 함께 `.rs.txt`로 보존하고, source commit·Git blob·
+SHA-256·이전/보존 경로·활성 유지/제거 목록·복원 조건을 기록한다. 입력·PDF·검증 근거를 해당 이슈에
+연결한 뒤 해당 회귀 함수·assertion·baseline/manifest 및 자동 수집 참조를 제거하고 남은 검증을 계속한다. 원본·PDF와 범위 밖의 정상 검사는 보존한다. 관련 이슈가 없을 때만
+별도 이슈를 등록하며, **개인의 작업 이슈를 공통 이관 대상으로 자동 지정하지 않는다.**
+상세 판정·기록은 [기존 기대값 재검토](../pr_review/visual_fixture_evidence.md#기존-회귀-테스트의-기대값-재검토)와
+[기존 이슈 확인·처리](../pr_review/visual_fixture_evidence.md#90-미만-회귀-대상의-별도-이슈-이관)를 따른다.
+
+**SHA를 고정한 `upstream/devel`에서 이미 90% 미만인 원본에 등록되어 있던 회귀 검사**가
+부적합한 경우에만
+[별도 이슈 이관](../pr_review/visual_fixture_evidence.md#90-미만-회귀-대상의-별도-이슈-이관)에 따라 기존 이슈 등록 여부를 먼저 확인한다.
+해당 회귀 검사와 HWP/HWPX/PDF를 활성 검증 경로에서 제거·이관하고 별도 이슈에서 출력 보정을
+진행한다. 같은 원본의 90% 이상 및 확대 판독 확인 뒤 관계형 회귀를 복원하며, 이관 자체를
+현재 PR의 시각 통과나 결함 해결로 보고하지 않는다. 같은 입력의 base/head 비교로 기존 미달을
+입증하며 현재 수정으로 생긴 회귀는 구현을 고친다. base 미검증은 이관 근거가 아니다.
+
 조판·렌더링 영향 변경은 Visual Sweep을 반드시 사용하고 검증 범위 전체 TSV와 각 대표 review PNG의
-`tolerant_content_match_percent`(2px 이웃 관용 내용 실루엣 일치율 보조값)는 **90% 이상**이어야 한다.
+`silhouette_raw_match_percent`(색상 경계 보정 전2px 실루엣 일치율)는 **90% 이상**이어야 한다.
 `scripts/visual_sweep.py`는 90% 미만 또는 측정 불가 페이지가 있으면 PNG와 manifest를 남긴 뒤 exit
 non-zero로 끝내며, manifest의 `pr_review_gate.status`를 `re_review_required`로 기록한다. 이 상태에서는
 새 PR을 만들지 않고 이미 열린 PR은 승인·통합하지 않는다. 기여자는 자기 branch에서 PDF와 overlay를 다시 판독해
@@ -206,7 +640,7 @@ RHWP_FONT_PATH="/절대/경로/검증된-한컴-글꼴" python3 scripts/visual_s
 ```
 
 실행 전에 `RHWP_FONT_PATH`의 모든 디렉터리가 실제로 존재하고, 입력 문서가 요구한 face가 그 경로 또는
-운영체제에 설치됐는지 확인한다. 존재하지 않는 `ttfs/hwp`, `ttfs/windows` 같은 과거 경로를 설정하면
+운영체제에 설치됐는지 확인한다. 존재하지 않는 과거 글꼴 경로를 설정하면
 환경변수 자체는 전달돼도 renderer가 fallback face로 조판해 낮은 지표를 만들어 낸다. 이 경우에는
 `--font-mismatch-evidence` 기록으로 통과 처리하지 말고, 먼저 올바른 글꼴 공급으로 다시 실행한다.
 
@@ -236,79 +670,196 @@ fidelity 원장을 함께 보존해야 한다.
 ## 새 WASM 출력 비교
 
 `--wasm-pkg <폴더>`를 지정하면 `wasm-pack --target web`으로 만든 `rhwp.js`와
-`rhwp_bg.wasm`을 실제 Chrome에서 실행한다. SVG는 `renderPageSvgWithProfile(page, 'print')`, 분석용 render tree는
+`rhwp_bg.wasm`을 실제 Chrome에서 실행한다. 기본 PNG는 Print Canvas API, 분석용 render tree는
 **같은 WASM 문서의 `getPageRenderTree`**에서 얻는다. Native render tree를 WASM 출력의
 기하 근거로 대신 쓰지 않는다.
 
 ```bash
 venv/bin/python scripts/visual_sweep.py \
-  --file-target reg80168 samples/80168_regulatory_analysis.hwp pdf/80168_regulatory_analysis-2022.pdf \
+  --file-target reg80168 samples/80168_regulatory_analysis.hwp pdf/80168_regulatory_analysis-hwp-2024.pdf \
   --rhwp-bin target/pr-review/debug/rhwp \
   --wasm-pkg /path/to/new-web-pkg \
-  --pages 21,49,75-77,108-109 --dpi 96 --out output/wasm-review
+  --pages 21,49,75-77,108-109 --compat 2024 --dpi 96 --out output/wasm-review
 ```
 
-CLI는 같은 원본의 `export-svg --font-style --profile print`가 만든 글꼴 별칭과 note-shape 메타데이터를 제공한다.
+직접 PNG 경로는 `--font-path`의 프로그램을 Canvas가 요청한 family에 공급한다.
+`font-catalog.json`과 `wasm-export-complete.json`의 작업자별 `fonts`에 원본·공급 바이트 SHA를
+남긴다. 글꼴 적재와 비동기 그림 decode가 끝난 뒤 다시 그려 캡처하며, 준비 실패·쪽 누락·중복이면
+중단한다. 비공개 공급 파일과 `font_resources`는 공개 증적이나 Git에 포함하지 않는다.
+
+문서의 명시적 대체 글꼴을 실제 공급자가 선택한 경우, Native `export-png --json`은
+`observedFontFallbacks`에 요청·선택 family·원본 프로그램 SHA-256·collection face index를
+기록한다. 사용자 선언 환경은 `declaredFontEnvironment`, 입력 바이트는 `sourceSha256`으로
+별도 고정한다. WASM 직접 PNG에 같은 관측을 전달하려면 그 JSON을
+`--observed-font-receipt <Native JSON>`으로 지정한다. 입력·사용자 환경과 실제 공급
+프로그램/face가 같고, Canvas가 같은 프로그램을 선택할 때만 WASM의 공통 측정 환경에
+적용한다. 불일치는 실패로 처리하며 원 face를 공급할 수 있는 WASM 환경에는 부재 관측을
+적용하지 않는다. 메트릭 표·부분 글꼴 목록·`document.fonts.check`로 원 face 부재를 추정하지
+않는다. 관측 파일 SHA는 `run_manifest.json`, 작업자별 실제 공급 SHA와 face는
+`wasm-export-complete.json`의 `observedFonts`에 남긴다. 관측을 전달한 실행과 전달하지 않은
+실행은 조건을 구분하고 동일 조건으로 base/head를 비교한다. 이 옵션은 글꼴 예외나 시각
+gate 면제가 아니며, WASM의 쪽수·트리·PNG는 계속 같은 WASM 문서에서 산출한다.
+
+정본 보호 문서는 [공식 공급 자료](../../verification/protected-font-supply/README.md)의 조건을 적용한다.
+WASM에 명시한 공급 목록은 자동 탐색 목록을 대신하므로, Native에서 선택한 프로그램이
+실제 포함됐는지 확인한다. 목록을 바꾸면 같은 조건으로 base/head를 다시 비교한다.
+
+WASM PNG 작업자는 출력 폴더 아래 `chrome-worker-<번호>-*`에 전용 Chrome 프로필을
+만들고, 브라우저 종료를 확인한 뒤 제거한다. Snap Chromium도 host와 같은 경로를
+사용하도록 `/tmp` 대신 이 경로를 사용한다. 시작 실패 시에도 생성한 프로필을 정리하며,
+브라우저 종료에 실패하면 실행 중인 프로필을 삭제하지 않는다. 수동 정리가 필요하면
+해당 경로를 사용하는 Chrome이 종료됐는지 먼저 확인한다.
+
+`--rasterizer svg` 진단에서 CLI는 같은 원본의 `export-svg --font-style --profile print`가 만든 글꼴 별칭과 note-shape 메타데이터를 제공한다.
 Sweep은 `@font-face`만 WASM SVG에 보충하며 텍스트·좌표·그리기 노드는 수정하지 않는다.
 이후 기존 Chrome webfont rasterizer로 비교·overlay·review PNG를 생성한다. 별도 HTML에
 raw SVG만 붙이면 macOS의 legacy `휴먼명조` 등의 설치 폰트가 잘못 선택될 수 있으므로
 브라우저 증적도 이 경로로 캡처한다. PNG 제목에는 `(WASM)`을 표시한다.
 
-`wasm/raw_svg`에는 수정 전 WASM SVG, `render_tree`에는 WASM의 분석 트리를 보존한다.
+SVG 진단의 `wasm/raw_svg`에는 수정 전 WASM SVG, `render_tree`에는 WASM의 분석 트리를 보존한다.
 `wasm/manifest.json`은 Chrome 버전·쪽 수·원 SVG 해시를, `run_manifest.json`은 JS/WASM
 패키지와 exporter 해시를 기록한다. 패키지가 바뀌면 `--resume`은 이전 증적을 거부한다.
+
+WASM PNG 쪽 묶음에서 여러 Chrome 작업자를 사용할 때 `Runtime.callFunctionOn` 시간 초과가
+발생하면, 나머지 작업자를 마친 뒤 실패한 작업자만 원래 쪽·글꼴 배정으로 한 번씩 다시 실행한다.
+같은 작업자가 또 실패하거나 단독 작업자에서 시간 초과가 나면 기존 중단·재개 절차를 따른다.
+
 WASM의 쪽 수가 Native와 달라도 Native의 페이지 구성을 강제하지 않으며, 실제 WASM SVG와
 render tree 중 한 쪽이 누락되면 성공으로 처리하지 않는다. 패키지 빌드는 Sweep 실행 전에 완료한다.
 
+## 대체 글꼴 설정과 비교 조건
+
+대체 설정은 독립 한컴 Print의 실제 사용 프로그램과 윤곽·전진폭을 확인한 근거로 정한다.
+점수 상승만으로 대체 글꼴을 고르지 않는다. 설정 형식과 원본 메트릭 보존 규칙은
+[명시적 글꼴 환경 가이드](../font_environment.md)를 따른다.
+
+같은 설정을 고정 base/후보와 Native/fresh WASM에 적용하고, 프로그램·환경 SHA와 전쪽 TSV,
+대표 review·overlay를 기록한다. 명시적 비교 환경의 개선을 기본 환경의 자동 선택 개선으로
+확대하지 않으며, 설치 환경의 결과를 미설치 환경에 재사용하지 않는다.
+
 ## 원 글꼴을 명시적으로 공급하는 진단
 
-로컬 글꼴 이름이 존재해도 Chrome이 실제로 같은 face를 사용하는지는 별도 확인한다.
-글꼴 굵기 검토에서 대체 face를 원 face의 증거로 세지 않는다. 필요한 경우 CLI와 같은
-`--embed-fonts=full --font-path <디렉터리>`를 sweep에 전달한다. `--embed-fonts`만 지정해도
-전체 임베딩이며 `=subset`은 거부한다. 현재 CLI의 PDF용 subsetter는 Unicode `cmap`을
-제거하므로 SVG `<text>`용 검증 폰트로 사용할 수 없다. Native와 WASM에
-같은 `@font-face` 공급을 적용하며 WASM의 text·좌표·render tree는 Native 것으로 대체하지 않는다.
-mode와 해당 디렉터리의 폰트 파일 hash가 바뀌면 `--resume`은 이전 증적을 거부한다.
+공급 조건은 [공식 자료](../../verification/protected-font-supply/README.md)에서 확인한다.
+SVG 진단에서 직접 공급하려면 `--embed-fonts=full --font-path <검증 경로>`를 사용한다.
+`--embed-fonts`만 지정해도 full이며 `=subset`은 지원하지 않는다. mode·프로그램 SHA가
+달라지면 기존 `--resume` 증적을 재사용하지 않는다. Native의 트리를 WASM 출력으로 대신하지 않는다.
+
+임베딩 글꼴의 문자 매핑 검사는 `fonttools`가 필요하다. 손상·매핑 누락·검사 의존성 누락은
+`analysis/embedded_font_check.json`에 기록하고 중단하며 글꼴 예외로 우회하지 않는다.
+프로그램 적재 성공과 실제 표시를 구분하고, 대표 PNG의 본문·기호·수식에 두부나 누락이 있으면
+점수와 무관하게 실패 증거를 보존한 뒤 다시 산출한다. 비공개 프로그램 바이트는 공개 증적에 넣지 않는다.
+
+### 쪽 작업자 수와 Chrome 캡처 재사용
+
+`--page-workers N`으로 내장 글꼴 검사, PNG 캡처, 실루엣 TSV 계산의 작업자 수를
+설정한다. 기본값은 **4**이며 **1**이면 순차 실행한다. 실제 작업자 수는 대상 쪽 수를
+넘지 않는다. CPU 계산은 Python 프로세스, webfont 캡처는 Node/Chrome 작업자로
+나눠 실행하며, 결과와 checkpoint는 원래 쪽 순서대로 기록한다.
 
 ```bash
-venv/bin/python scripts/visual_sweep.py \
-  --file-target bold samples/issue2470/36382471_masked.hwpx pdf/issue2470/36382471_masked-2022.pdf \
-  --rhwp-bin target/pr-review/release-test/rhwp --pages 1,2 \
-  --embed-fonts=full --font-path /path/to/private/validated-font-subsets --out output/bold-review
+# 같은 원본·독립 Print PDF를 네 작업자로 전쪽 비교
+python3 scripts/visual_sweep.py --silhouette-only --page-workers 4 \
+  --rhwp-bin target/pr-review/release-test/rhwp --embed-fonts full \
+  --file-target kps samples/kps-ai.hwp "${KPS_PRINT_PDF:?한컴 2020 또는 2024 인쇄본을 지정하세요}" \
+  --out output/pr-review/kps-four-workers
+
+# 메모리가 부족하거나 순차 결과와 비교할 때
+python3 scripts/visual_sweep.py --silhouette-only --page-workers 1 \
+  --rhwp-bin target/pr-review/release-test/rhwp --embed-fonts full \
+  --file-target kps samples/kps-ai.hwp "${KPS_PRINT_PDF:?한컴 2020 또는 2024 인쇄본을 지정하세요}" \
+  --out output/pr-review/kps-one-worker
 ```
 
-폰트 소유·사용 범위가 확인된 파일만 검증용 scratch에 둔다. embedded SVG/폰트 바이너리를
-공개 증적에 추가하지 않고 PNG와 source font/subset 해시·실제 선택 face를 기록한다.
-사용 glyph의 outline/advance를 유지한 유효한 subset은 full 모드로 전달할 수 있다. 브라우저
-OTS 오류나 LastResort가 있으면 성공 캡처로 세지 않는다. 원 face를 공급한 정합성 검증과
-실제 Studio fallback 환경의 비교는 서로 다른 증거로 구분한다.
+같은 옵션을 `--wasm-pkg pkg`의 fresh WASM 실행과 `--png-pair`에도 사용할 수 있다.
+기존 `--font-path`, `--font-environment`, `--compat` 설정은 비교 양쪽에서 동일하게
+유지한다. 기본 PNG 경로는 Native CLI 작업자 또는 WASM 문서 작업자에게 쪽을 나눠
+내보낸다. 문서 로드·글꼴 준비와 일반 모드의 상세 overlay 분석 비용도 있으므로,
+전체 실행이 작업자 수에 비례해 빨라진다고 가정하지 않는다.
 
-Sweep은 Native/WASM의 선택 SVG를 캡처하거나 resume checkpoint를 재사용하기 전에
-임베딩 폰트의 Unicode `cmap`을 검사한다. 이를 위해 임베딩 모드는 Python `fonttools`가
-필요하다(`python -m pip install fonttools`). 손상된 폰트·없는/빈 `cmap`·검사 의존성 누락은
-`analysis/embedded_font_check.json`에 face·폰트 SHA-256·실패 이유를 남기고 중단한다.
-기존 성공 요약도 `re_review_required`로 바꾸며 `--font-mismatch-evidence`로 우회할 수 없다.
-이 검사는 Unicode 매핑의 존재를 확인할 뿐 모든 글자 표시나 실제 선택 face를 입증하지 않는다.
-설치 폰트·외부 URL 폰트도 검사 범위 밖이다. 대표 review/overlay PNG를 열어 한글·숫자·기호,
-표 안 글자와 각주까지 확인한 뒤 나머지 Sweep을 진행한다. 두부나 누락이 보이면 점수와
-무관하게 그 캡처를 실패 증거로 보존하고 올바른 원본 폰트로 재산출한다.
+WASM PNG와 SVG 캡처 작업자마다 Chrome 하나를 재사용하고 동시에 탭 하나만 연다. 따라서 기본4에서는
+캡처 중 최대4개의 Chrome과4개의 탭을 사용한다. 큰 SVG와 내장 글꼴은 작업자별 메모리를
+사용하므로 가용 메모리가 부족하면 `--page-workers 2` 또는 `1`로 줄인다.
 
-`--embed-fonts=full`에서 `--font-path`를 생략하면 `RHWP_FONT_PATH`의 디렉터리를 사용한다.
-이 환경변수도 없고 macOS 사용자 글꼴 폴더 `~/Library/Fonts`가 있으면 그 폴더를
-자동으로 사용한다. 실제 공급 경로·글꼴 파일 SHA-256·선택 출처는 `run_manifest.json`의
-`font_supply`에 기록한다. 명시한 경로 또는 환경변수 경로가 없거나 글꼴 파일이 비어 있으면
-캡처 전에 실패한다. 입력 문서에 필요한 face가 실제로 공급되는지와 대표 PNG의 글꼴 표시를
-직접 확인해야 한다. 한글 두부가 있어도 실루엣 점수만으로 gate가 통과할 수 있다.
+#### 실제 문서의 순차·병렬 비교
+
+아래 기록은 당시 파일과 실행 조건으로 측정한 성능 자료다. 새 PR의 기준 PDF에는
+[한컴 2020·2024 인쇄 출처 확인 절차](../pr_review/visual_fixture_evidence.md#35-시각-검증-원칙)를 적용한다.
+
+2026-10-14 직접 PNG 경로를 `samples/table-vpos-01.hwp`와 독립 Print
+`pdf/table-vpos-01-hwp-2020.pdf`의 전체5쪽·96dpi·같은 공급 글꼴로 비교했다.
+각 backend의 조판 세대는2022·profile은Print이며, Cargo/WASM 빌드 시간은 제외했다.
+WASM은 동일한 fresh release package(`--no-opt`)를 양쪽 경로에 사용했다.
+
+| 출력 경로 | 작업자 | TSV 완료까지 | 산출물 | 최저 실루엣 |
+| --- | ---: | ---: | ---: | ---: |
+| Native SVG/Chrome | 1 | 40.27초 | 208.27MiB | 99.41315% |
+| Native Skia PNG | 1 | 13.81초 | 1.84MiB | 98.84071% |
+| Native Skia PNG | 4 | 11.62초 | 1.84MiB | 98.84071% |
+| fresh WASM SVG/Chrome | 4 | 64.42초 | 470.00MiB | 99.41315% |
+| fresh WASM Canvas PNG | 4 | 36.48초 | 17.59MiB | 98.50488% |
+
+Native 순차 대비 직접 PNG4는71.1%, WASM4는43.4% 단축됐다. 직접 PNG의 SVG 파일은0개다.
+Native PNG1/4의 쪽별 PNG·TSV는 동일하며, SVG와 PNG의 서로 다른 paint 결과는 동일하다고
+주장하지 않는다. 모든 경로의 쪽수는5/Print5이고90% 미달·누락은 없다. WASM 산출물 용량에는
+공급용 글꼴 사본이 포함된다. 다른 검증도 실행 중이던 환경의 단회 관측이며 문서별 속도는 달라진다.
+명령·producer SHA·원시 TSV·실행 로그는 ignored
+`output/pr-review/visual-sweep-direct-png-20261014/final-benchmark-result.json`과 각 대응 폴더에 보존한다.
+
+2026-10-14 Ubuntu의16 논리 CPU·15GiB 메모리 환경에서 `samples/kps-ai.hwp`와
+독립 Print `pdf/kps-ai-2022.pdf`의 전체77쪽을 같은 Native 실행 파일·글꼴 공급·96dpi로
+측정했다. 다른 검증도 실행 중이던 환경의 관측값이며 모든 문서에 같은 단축률을 보장하지 않는다.
+
+| 작업자 수 | SVG 내보내기부터 TSV 완료까지 |
+| --- | ---: |
+| 1 | 382.79초 |
+| 4 | 147.71초 |
+
+235.08초(61.4%) 단축됐고 약2.59배 빨랐다. 두 실행의77쪽 PNG RGBA, 원본 TSV 바이트,
+페이지별 글꼴 검사 결과가 모두 같다. 각 실행의 최저값은42쪽90.85010%이며 누락·미달0이다.
+원문 내보내기와 PDF 래스터화는 순차 구간으로 남는다. 점수 계산 구간은 마지막 캡처 완료부터
+TSV 완료까지93.31초→12.48초였다. 전체 실행 시간에는 원문 내보내기도 포함되지만
+Rust/WASM 패키지 빌드 시간은 포함하지 않는다.
+
+생산 source는 `6995bc5d35b14f598e03cf0f5cc99bd957a42843`이고 실행 명령·tool/CLI SHA·
+단계별 로그·비교 원문은 ignored `output/pr-review/semanticist21-20261008/visual-sweep-page-workers-v457/`
+에 보존한다. 이전 별도 캡처의22쪽 라벨은 같은 SVG·render tree에서도 PNG가 달라 별도 진단으로
+남겼으며, 그 과거 PNG까지 모두 동일하다고 주장하지 않는다. 위 동등성은 실제1/4 작업자 비교 범위다.
+
+명시적인 SVG 경로에서 Native/fresh WASM의 여러 쪽을 웹 글꼴로 캡처할 때는 작업자당 Chrome을 한 번 실행한다.
+각 쪽은 새 문서 탭에서 같은 배율·글꼴 준비·누락 bold 복구 조건으로 캡처하고 곧 닫는다.
+검증용 탭을 쌓아두지 않으며, 쪽별 완료 기록을 받아 기존 분석·checkpoint를 계속 저장한다.
+실행 종료나 중단 시 이 실행의 Chrome과 임시 profile을 정리한다.
+
+직접 캡처는 `node scripts/rasterize-svg-webfonts.mjs --batch-json <JSON파일> --workers 4`를 사용한다.
+이 직접 명령의 기본 작업자 수는1이다. JSON은 `[{"input":"원본.svg","output":"출력.png","zoom":1}, ...]` 목록이며 입력 순서대로
+JSONL을 출력한다. 일반 단일 `--input`/`--output` 명령도 사용할 수 있다. Sweep의 배치 기록은
+`analysis/raster_batch.jsonl`과 `raster_batch.stderr.log`에 남는다. 글꼴 바이너리는 저장소의
+공용 `output/pr-review/font-raster-cache`에서 SHA-256을 확인해 재사용한다.
 
 ## 필수 도구
 
-스크립트는 실행 시작 시 다음 CLI가 `PATH`에 있는지 확인한다.
+기본 Native PNG는 현재 소스의 `native-skia` CLI가 필요하다. 기본 작업공간의 공용 target에서
+다음과 같이 빌드한다. 일반 CLI 기본 feature에는 Skia가 포함되지 않는다. 없는 경우 자동으로
+SVG로 바꾸지 않고 필요한 빌드를 안내하며 중단한다.
+
+```bash
+cargo build --locked --target-dir /home/tsjang/rhwp/target/pr-review -j 8 --features native-skia --bin rhwp
+```
+
+다른 host에서는 해당 host의 기본 rhwp 작업공간 아래 공용 `target/pr-review`로 바꾼다.
+Native PNG에는 Node·Chrome·SVG 임베딩 검사가 필요 없다. 한글 라벨의 cmap 확인에는
+Native·WASM 모두 Python `fonttools`가 필요하다(`python -m pip install fonttools`).
+WOFF2 글꼴을 공급하는 검증은 스윕과 같은 Python 환경에 `brotli`도 설치한다
+(`python -m pip install brotli`).
+WASM PNG에는 Node·Chrome과 외부 공급 글꼴 catalogue도 필요하다. SVG 진단의 필수 도구는 다음과 같다.
+
+스크립트는 실행 시작 시 다음 CLI와 Python 패키지가 있는지 확인한다.
 
 | CLI | 용도 | Ubuntu/WSL/Debian 패키지 |
 |---|---|---|
 | Chrome 또는 Chromium | Studio 공통 webfont를 적용해 SVG를 PNG로 변환 | GitHub hosted runner 기본 설치 또는 Chromium 패키지 |
 | `node` | webfont projection을 읽고 headless browser raster를 실행 | Node.js LTS |
-| `pdftoppm` | PDF 페이지를 PNG로 변환 | `poppler-utils` |
+| `pypdfium2` | 균일색·인접 채움·가는 Type3 획을 보존하는 PDF PNG 래스터 | 사용 중 Python에 `pip install pypdfium2==5.13.0` |
 | `pdftotext` | PDF bbox-layout 추출 | `poppler-utils` |
 
 `--svg-rasterizer rsvg`로 기존 librsvg 경로를 명시적으로 선택할 때만
@@ -340,13 +891,20 @@ sudo dnf install chromium nodejs poppler-utils
 ```bash
 which google-chrome || which chromium || which chromium-browser
 which node
-which pdftoppm
+python3 -c "import pypdfium2; print(pypdfium2.PDFIUM_INFO)"
 which pdftotext
 ```
 
 ## 폰트 환경
 
-visual sweep은 SVG를 PNG로 변환한 결과와 한컴 기준 PDF raster를 비교한다. 따라서
+review·overlay의 한글 범례와 판정 문구는 문서 본문과 별도의 라벨 글꼴로 그린다.
+`RHWP_VISUAL_SWEEP_LABEL_FONT` 후보, Fontconfig 및 OS 기본 후보를 순서대로 확인하되,
+로드에 성공해도 범례에 필요한 Unicode 글리프가 없으면 건너뛴다. 지원하는 설치 글꼴이
+없으면 저장소의 공개 한국어 글꼴를 사용한다. 이 글꼴도
+없거나 사용할 수 없으면 두부 문자를 포함한 증적을 만들지 않고 오류를 알린다.
+이 선택은 라벨에만 적용하며 문서의 글꼴·래스터·일치율 계산은 바꾸지 않는다.
+
+visual sweep은 직접 PNG 또는 명시적인 SVG raster와 한컴 기준 PDF raster를 비교한다. 따라서
 폰트 환경이 다르면 실제 레이아웃 회귀가 없어도 `line`, `column`, `order` 후보가
 false positive로 남을 수 있다.
 
@@ -363,15 +921,15 @@ fc-list :lang=ko | head
 
 ```bash
 rhwp export-svg samples/exam_kor.hwp \
-  --font-path /path/to/ttfs \
+  --font-path /path/to/verified-fonts \
   --output output/font-check/
 ```
 
-`--font-path`는 여러 번 지정할 수 있으며, 기본 탐색 경로(`ttfs/`, 시스템 폰트)보다
+`--font-path`는 여러 번 지정할 수 있으며, 기본 탐색 경로(저장소·시스템 글꼴)보다
 우선한다. 자세한 폰트 fallback 동작은 [export-png 명령 가이드](../export_png_command.md)의
 폰트 섹션을 참고한다.
 
-기본 `scripts/visual_sweep.py`는 `export-svg --font-style --profile print` 뒤에 Chrome headless를 사용한다.
+`--rasterizer svg`를 지정하면 `export-svg --font-style --profile print` 뒤에 Chrome headless를 사용한다.
 브라우저 제어에는 Studio의 `puppeteer-core`를 재사용하므로 최초 사용 전
 `npm --prefix rhwp-studio ci`로 해당 의존성을 준비한다. Chrome 실행 파일은 별도로
 설치하거나 `VISUAL_SWEEP_CHROME`으로 지정한다. 캡처는 실제 content viewport를
@@ -459,7 +1017,7 @@ python3 scripts/visual_sweep.py \
 
 `--page`는 여러 번 지정할 수 있고, `--pages`는 `1,3,5-7` 형식을 허용한다. 페이지 번호는
 사용자가 PDF viewer에서 보는 1-based 번호다. `export-svg`와 render tree 추출은 문서 단위로 수행하지만,
-`--page`/`--pages`가 지정되면 SVG rasterizer와 `pdftoppm`의 raster 생성부터 선택 페이지로 제한한다.
+`--page`/`--pages`가 지정되면 SVG rasterizer와 PDFium의 raster 생성부터 선택 페이지로 제한한다.
 비교·overlay·analysis도 동일한 선택 페이지로만 수행한다. 따라서 `compare/compare_022.png`,
 `overlay/overlay_022.png`, `analysis/annotated_022.png`처럼 실제 페이지 번호가 파일명에 남는다.
 
@@ -508,6 +1066,32 @@ python3 scripts/visual_sweep.py \
 작은 글자나 셀 clip 경계를 확대 판정할 때는 `--dpi 144`처럼 목표 DPI를 높일 수
 있다. 이 값은 PDF raster와 rhwp SVG raster 양쪽에 같은 배율로 적용된다. 기본값은
 96dpi이며 0 이하 값은 허용하지 않는다.
+
+PDF PNG는 `visual_sweep.py`를 실행한 **같은 Python 환경의 PDFium**으로 생성한다.
+예를 들어 venv를 쓰면 `venv/bin/python -m pip install pypdfium2==5.13.0`으로 설치한다.
+전체/선택 쪽은 같은 RGB·흰 배경·글자/이미지/경로 antialias 설정을 사용하고 원본 쪽 번호를
+유지한다. 설치된 PDFium 라이브러리 신원을 확인하지 못하면 실패하며 다른 renderer로
+fallback하지 않는다. 명령·쪽 선택·실행 신원은
+[`visual_sweep_pdf.py`](../../../scripts/visual_sweep_pdf.py)가 정의한다.
+
+설정은 다음 독립 PDF 계약을 동시에 충족한다. 상수 DeviceRGB 이미지의 축소 전후 내부
+RGB가 같고, 같은 RGB의 인접한 얇은 면과 단일 큰 면에 흰 이음매 차이가 없으며,
+Type3 글꼴의 실제 가는 획이 통째로 사라지지 않아야 한다.96/144DPI에서 검사한다.
+기존 Cairo `-antialias none`은 색을 보존하지만 가는 Type3 획을 소실시켰고,
+Cairo 기본 antialias는 인접 면에 흰 이음매를 만들었다. Splash의 `pdftoppm` 경로는
+분수 좌표에서 축소한 균일 RGB를64→63,232→231,255→254처럼 바꾸었다.
+PDFium은 이 계약과 실제 한컴 Print의 파랑 그라데이션 보존을 함께 검사한다.
+[독립 계약과 전후 실행](../../working/task_m100_7642_stage2471.md)을 참고한다.
+
+점수가 높은 renderer를 문서별로 고르지 않는다. 원본 PDF, 내용 이진화 임계값·raw 판정식·
+2px 공차·90%·98%·2%p 기준은 유지한다. 실행 manifest의
+`provenance.pdf_rasterizer`에 backend·정책·antialias·도구 버전·실행 Python·실제 PDFium
+라이브러리와 helper 해시를 기록한다. 이전 Cairo/Splash PNG·TSV는 출처를 유지하고
+덮어쓰지 않는다. 고정한 base/head의 Native/fresh WASM 전쪽을 모두 같은 PDFium
+조건으로 다시 계산하며 서로 다른 renderer의 수치를 같은 baseline으로 섞지 않는다.
+source SHA·입력·글꼴·compat·DPI·PNG 바이트가 확인된 RHWP raster는 재사용할 수 있지만
+새 source 재출력이라고 쓰지 않는다. 독립 PDF의 선·색상·채우기와 변경 영역의
+review·overlay를 직접 판독해야 한다.
 
 일부 공개문서 축약 샘플은 rhwp SVG/PNG 파일명이 문서 내부 원래 페이지 번호나 문서번호를 따라가고,
 기준 PDF는 해당 페이지만 잘라낸 단일 페이지라 `pdf-1.png`로 생성될 수 있다. 예를 들어 rhwp 쪽은
@@ -604,35 +1188,155 @@ renderer, layout, paint처럼 문서 비교 결과를 reviewer의 판단 근거�
 PNG를 PR 본문에서 바로 볼 수 있게 한다. review 문서·임시 output 경로·asset 파일명만 적어 두고
 reviewer가 저장소를 찾아 열게 하지 않는다.
 
+**제출물은 대표 페이지의 review/standalone overlay PNG와 검증 대상 전체 페이지의 Native TSV·fresh WASM TSV 원본 모두다.**
+두 출력 경로의 TSV를 각각 산출하고 모두 첨부한다.
+전체 페이지의 PNG 생성·커밋·본문 첨부는 요구하지 않는다. 변경 효과·주요 경계를 보여주는 대표 페이지만
+이미지로 첨부하고, 전체 범위의 결과는 TSV 원본과 요약으로 제공한다.
+
 1. 비교를 마친 최종 PR head에 대표 review와 standalone overlay PNG를 `mydocs/pr/assets/` 아래 안정
    경로로 commit한다. PR 번호를 아직 모르면 `issue_<N>_<topic>/`처럼 issue 또는 변경 주제를 쓴다.
    PNG가 바뀌면 같은 경로를 써도 되지만, 반드시 새 head SHA로 URL을 바꾼다.
+   **기여자의 PR 번호는 이 단계에서 불필요하다.**
+   `mydocs/pr/assets/issue_<이슈번호>_<주제>/<입력명>-p<쪽>-<native|wasm>-<review|overlay>.png`처럼
+   원본·쪽·출력 경로를 알 수 있는 파일명으로 커밋한다. 이슈가 없으면 주제별 안정 경로를 쓴다.
 2. PR 본문에는 해당 PR의 `headRepositoryOwner/headRepository`와 정확한 `headRefOid`를 사용한 아래 형식의
    Markdown 이미지를 넣는다. target repository나 branch 이름으로 대신하지 않는다. 외부 fork PR도
    contributor fork의 head repository와 SHA를 사용한다.
-3. Native/fresh WASM 등 실제 실행한 각 출력 경로마다 대표 review와 overlay를 한 장씩 표시한다. 실행하지
-   않은 경로는 이미지 행을 지우고 사유를 적는다. 자동 수치는 보조값이며 사람의 직접 판독·남은 차이도
-   이미지 위나 아래에 함께 기록한다.
+   PNG를 포함한 제출 head의 SHA는 `git rev-parse HEAD`로 확인한다. 해당 head repository에 push해
+   이미지를 조회할 수 있게 한 뒤 **PR 생성 시부터** `![설명](raw URL)`을 본문에 넣는다.
+   PR 번호를 받기 위한 선행 PR 생성이나 번호에 맞춘 증적 파일 rename은 필요하지 않다.
+3. 기여자 본문은 아래 **입력·페이지별 첨부 형식**을 따른다. 같은 입력·쪽의 Native/fresh WASM을 행으로,
+   review와 standalone overlay를 열로 둔 표에서 실제 이미지를 나란히 표시한다. 자동 수치는 보조값이며
+   해당 쪽의 직접 판독·남은 차이도 표 바로 아래에 기록한다. 검증 범위에 90% 미만·누락·측정 불가
+   쪽이 있거나 필수 경로를 미실행했으면 PR 생성·제출 갱신·검토 요청을 하지 않는다.
+   사유는 제출 전 로컬 작업 기록에 남기고 자기 branch에서 수정·재실행해 통과한 뒤 본문을 완성한다.
 4. `gh pr create` 또는 `gh pr edit --body-file` 뒤 `gh pr view N --json body`로 URL·한글·실제 head SHA를
    재확인하고, `gh api repos/<head-owner>/<head-repo>/contents/<asset>?ref=<head-sha>`로 asset이 그 head에
    존재하는지 확인한다. GitHub PR 화면에서 이미지가 렌더링되는 것도 직접 확인한다.
 
+### TSV 원문 본문 삽입과 저장소 링크
+
+최종 제출용 `silhouette.tsv`는 다음 두 방식으로 제출할 수 있다. 생성·진단은 ignored
+`output/pr-review/<id>/`에서 한다.
+
+1. **본문에 직접 삽입**: 파일명·입력·Native/fresh WASM·base/후보와 실제 producer SHA를 적고,
+   각 파일의 `tsv` 코드 블록에 header·전체 페이지 행·원래 열과 수치를 그대로 넣는다.
+   TSV별 SHA-256·바이트 수를 연결하고 게시 뒤 API에서 원문·탭·개행·전체 행이 보존됐는지 확인한다.
+2. **본문 크기 제한 시 원본 링크**: 압축하지 않은 원본을 아래 asset 경로 등에 바이트 그대로
+   복사해 커밋하고, 정확한 PR head SHA의 raw 다운로드 링크를 본문에 넣는다.
+   요약 표나 일부 행으로 줄이지 않고 전체 원본을 내려받을 수 있게 한다.
+
+본문에 직접 넣더라도 다운로드·영구 보존을 위해 같은 원본의 asset 링크를 함께 제공할 수 있다.
+`issue_<이슈번호>`에는 실제 관련 이슈 번호를 쓰고 같은 이슈의 검토 묶음 식별자를 붙일 수 있다.
+
+```text
+mydocs/pr/assets/issue_536_seo_rii_20261017/
+  native/equation-lim-print2020_silhouette.tsv
+  wasm/equation-lim-print2020_silhouette.tsv
+  base/native/equation-lim-print2020_silhouette.tsv
+  base/wasm/equation-lim-print2020_silhouette.tsv
+```
+
+- Native와 fresh WASM, 비교 기준 base와 후보를 별도 폴더 또는 명확한 파일명으로 구분한다.
+  각 파일에는 검증 대상 전체 페이지의 header·행·열·원래 수치를 유지한다. 대표 페이지만 추리거나
+  수치를 반올림·재작성한 요약을 원본 TSV로 제출하지 않는다. 압축하지 않은 `.tsv` 원본을 연결한다.
+- PR 본문에서 실제 입력·기준 Print PDF·페이지·DPI·인쇄 profile·글꼴 조건, 검증 source와
+  Native binary/fresh WASM SHA, TSV의 SHA-256·바이트 수를 연결한다. asset을 담은 head와
+  실제 코드를 빌드한 producer SHA가 다르면 둘의 역할을 구분한다.
+- PR head repository와 정확한 head SHA의 raw 다운로드 URL을 사용한다. branch 이름이나 로컬
+  output 경로만 연결하지 않는다. 다음 `HEAD_SHA`를 실제 asset commit SHA로 치환한다.
+
+```markdown
+[Native TSV](https://raw.githubusercontent.com/edwardkim/rhwp/HEAD_SHA/mydocs/pr/assets/issue_536_seo_rii_20261017/native/equation-lim-print2020_silhouette.tsv)
+[fresh WASM TSV](https://raw.githubusercontent.com/edwardkim/rhwp/HEAD_SHA/mydocs/pr/assets/issue_536_seo_rii_20261017/wasm/equation-lim-print2020_silhouette.tsv)
+```
+
+- push 뒤 raw 파일을 실제 다운로드하여 생성 원본과 바이트·SHA-256이 같은지 확인한다.
+  PR 생성·본문 갱신 뒤 API로 본문의 head SHA·링크를 재조회한다. 최종 head가 바뀌면
+  실제 증거의 재사용 가능 여부와 URL을 다시 확인한다.
+- GitHub CLI의 PR 파일 첨부 업로드 기능이나 별도 Gist가 없어도 이 asset 링크로 제출한다.
+  실행 로그·중간 JSON·렌더 작업 디렉터리는 ignored output에 두며 Git에 커밋하지 않는다.
+  최종 TSV asset과 PR 링크는 post_merge의 output 전체 정리 이후에도 보존한다.
+
+### 입력·페이지별 첨부 형식
+
+[PR #7551](https://github.com/edwardkim/rhwp/pull/7551)의 Native/fresh WASM review/overlay 표와
+영향 페이지의 수치·판독 기록을 첨부 형식의 참고로 사용한다. 본문에는 기여자 자신의 입력·페이지·
+출력 경로와 실제 검증 결과를 넣는다. 다음 순서로 구성한다.
+
+1. 공통 환경: PR head repository/SHA, 검증한 code source와 Native binary/fresh WASM 해시,
+   실제 빌드 명령·옵션·인쇄 프로필·글꼴 공급을 적는다. 입력/기준 Print PDF의 경로·해시·제품/빌드·출처도 연결한다.
+2. 전체 결과: 입력마다 Native/fresh WASM 두 행을 만들어 실제 검증 페이지 범위·전체 쪽수·최저값과 그 쪽,
+   90% 미만/누락/측정 불가 쪽·gate를 적는다. 여러 문서의 최저값을 하나로 합쳐 개별 실패를 가리지 않는다.
+   검증 대상 전체 페이지의 **Native TSV와 fresh WASM TSV 원본 모두** PR 본문에 첨부하거나
+   검토자가 내려받을 수 있는 동일 파일의 링크를 첨부한다. Native/fresh WASM 출력 경로를 구분한다.
+   첨부 파일의 입력·출력 경로·검증 head를 명시한다.
+   요약 표·최저값·로컬 output 경로만으로 TSV 원본을 대신하지 않는다. PR 본문에 파일별 전체 원문을
+   넣을 수 있으며, 본문 크기 제한 시 `mydocs/pr/assets/issue_<이슈번호>/` 아래에 원본을 커밋하고
+   정확한 head SHA의 raw 링크로 제출한다. 아래 [두 제출 방식](#tsv-원문-본문-삽입과-저장소-링크)을 따른다.
+   수정 전 비교를 실행했다면 base/후보를 구분하고 source SHA와 같은 입력·페이지의 전후 값도 연결한다.
+3. 대표 직접 증적: `### 입력명 · 기준 PDF pN ↔ rhwp pN` 아래 한 표로 같은 쪽의 두 출력 경로와
+   review/standalone overlay를 대조한다. 첨부할 대표 입력·쪽이 여러 개일 때만 소제목/표/판독 묶음을 반복한다.
+   이미지 설명에는 입력명·쪽·출력 경로를 넣고, 해당 쪽 수치·실제로 확인한 경계·남은 차이를 바로 아래에 적는다.
+
+대표 이미지 수와 전체 TSV의 검증 페이지 수는 구분한다. 전체 페이지 PNG 첨부·전쪽 overlay 합성을 요구하지 않으며,
+대표 정상 쪽만으로 검증 범위의 미달·미검증 쪽을 승인하지 않는다. 시간 제약·기존 차이·부분 개선·추후
+검증 등의 사유 기재는 PR 제출 허가가 아니다. 미달·미검증 상태는 로컬에서 수정·재실행하고,
+통과한 뒤 PR을 생성·제출 갱신한다. 이미 열린 PR도 그 전에는 승인·통합하지 않는다.
+해결 불가능한 실제 글꼴 문제는 정식 글꼴 예외 계약으로만 판정하며 일반적인 사유 기재와 구분한다.
+
+생성 전 첨부 예시는 아래와 같다. `OWNER/REPOSITORY`는 기여자의 실제 head 저장소,
+`HEAD_SHA`는 해당 PNG가 들어 있는 제출 head의 SHA다. `ISSUE_OR_TOPIC`에는 이슈 번호·주제 또는
+주제 이름을 넣는다. 작성자는 자신의 입력·쪽·저장소·head SHA로 치환한다.
+
+~~~markdown
+![문서명 pN fresh WASM review](https://raw.githubusercontent.com/OWNER/REPOSITORY/HEAD_SHA/mydocs/pr/assets/ISSUE_OR_TOPIC/INPUT-pNNN-wasm-review.png)
+~~~
+
 ~~~markdown
 ## Visual Sweep 직접 증적
 
-- 대상: 기준 PDF p55 ↔ rhwp p78, 표 외곽·PS 마크·앞뒤 내용
-- 판독: Native/fresh WASM 모두 표 외곽과 마크 상대 위치를 확인했다. 자동 일치율은 보조값이다.
+- PR head repository/SHA: `<head-owner>/<head-repo>` / `<head-sha>`
+- 검증 source·빌드/글꼴 환경·입력/Print PDF 해시: <실제 실행 기록>
+- Native/fresh WASM TSV 명령과 ignored output 경로: <실제 실행 기록>
+- 전체 검증 범위 TSV 원본: [Native TSV](NATIVE_TSV_ATTACHMENT_URL), [fresh WASM TSV](WASM_TSV_ATTACHMENT_URL) — <입력·출력 경로·검증 head>
+- 아래 이미지는 대표 페이지에만 첨부한다. 전체 페이지 이미지는 필요하지 않다.
+
+| 입력·기준 Print PDF | 경로 | 검증 범위/전체 쪽수 | 최저 일치율·쪽 | 90% 미만/누락/측정 불가 쪽 | 판정 |
+| --- | --- | --- | --- | --- | --- |
+| 문서 A · PDF A | Native | <실제 범위> | <최저값과 쪽> | <전체 TSV 결과> | <실제 gate> |
+| 문서 A · PDF A | fresh WASM | <실제 범위> | <최저값과 쪽> | <전체 TSV 결과> | <실제 gate> |
+
+### 문서 A · 기준 PDF p19 ↔ rhwp p19
+
+- 입력: `samples/<input>.hwp`, 기준 Print PDF: `pdf/<reference>.pdf`
 
 | 출력 경로 | review | overlay |
 | --- | --- | --- |
-| Native | ![Native review](https://raw.githubusercontent.com/<head-owner>/<head-repo>/<head-sha>/mydocs/pr/assets/issue_<N>_<topic>/native_review_078.png) | ![Native overlay](https://raw.githubusercontent.com/<head-owner>/<head-repo>/<head-sha>/mydocs/pr/assets/issue_<N>_<topic>/native_overlay_078.png) |
-| fresh WASM | ![fresh WASM review](https://raw.githubusercontent.com/<head-owner>/<head-repo>/<head-sha>/mydocs/pr/assets/issue_<N>_<topic>/wasm_review_078.png) | ![fresh WASM overlay](https://raw.githubusercontent.com/<head-owner>/<head-repo>/<head-sha>/mydocs/pr/assets/issue_<N>_<topic>/wasm_overlay_078.png) |
+| Native | ![문서 A p19 Native review](https://raw.githubusercontent.com/<head-owner>/<head-repo>/<head-sha>/mydocs/pr/assets/issue_<N>_<topic>/native_review_019.png) | ![문서 A p19 Native overlay](https://raw.githubusercontent.com/<head-owner>/<head-repo>/<head-sha>/mydocs/pr/assets/issue_<N>_<topic>/native_overlay_019.png) |
+| fresh WASM | ![문서 A p19 fresh WASM review](https://raw.githubusercontent.com/<head-owner>/<head-repo>/<head-sha>/mydocs/pr/assets/issue_<N>_<topic>/wasm_review_019.png) | ![문서 A p19 fresh WASM overlay](https://raw.githubusercontent.com/<head-owner>/<head-repo>/<head-sha>/mydocs/pr/assets/issue_<N>_<topic>/wasm_overlay_019.png) |
+
+- 이 쪽의 실루엣 보조값·gate: Native <실제 값/판정>, fresh WASM <실제 값/판정>
+- 사람 판독: <이 쪽에서 확인한 표 외곽·문단 소속·그림 경계·앞뒤 내용>
+- 남은 차이: <실제 관측 또는 없음>. 자동 일치율은 사람의 판정 정확도가 아닌 보조값이다.
 ~~~
 
 PR 본문 URL은 해당 제출 head를 고정하고, [merge 후 GitHub comment](#github-merge-comment)는 merge commit SHA와
 `edwardkim/rhwp`를 고정한다. 두 시점을 섞지 않는다.
 
 ## GitHub merge comment
+
+시각 결과를 근거로 원 PR에 review·일반 comment를 남길 때는 **첫 comment부터** 그 PR이 주장한
+문서와 페이지의 실제 review·overlay PNG를 각각 `![설명](raw URL)`로 표시한다. 원 PR의 본문·첨부·
+쪽 번호와 검증 입력·기준 PDF·출력 경로를 대조해 이미지가 같은 주장에 대응하는지 직접 확인한다.
+여러 입력이나 페이지를 주장하면 각 주장에 대응하는 증적을 넣고, 다른 PR·다른 문서의 대표 그림으로
+대신하지 않는다. 첫 comment에 충분한 이미지가 없으면 게시하지 않고 증적을 먼저 준비한다.
+
+게시할 자산은 실제 접근 가능한 저장소의 정확한 commit SHA를 고정한 `raw.githubusercontent.com` URL로
+연결한다. merge 전에는 해당 자산을 포함한 head SHA, merge 후에는 자산을 포함한 merge SHA를 쓴다.
+게시 전에 raw 응답의 성공·이미지 형식·바이트 해시와 원본을 확인하고, 게시 후 API 본문과 화면의
+이미지 표시를 재확인한다. 증적을 아직 게시할 수 없으면 코멘트를 보류하며, 임시 output 경로나
+나중에 정정할 계획으로 대체하지 않는다. GitHub 게시에는 기존 사용자 승인 규칙을 따른다.
 
 renderer, layout, paint처럼 **문서 비교 결과를 merge 판단 근거로 쓴 PR**의 공식 비교 절차는 이
 Visual Sweep 가이드다. merge 후 GitHub comment는 이미지 하나 또는 raw URL만으로 판정하지 않고, 이 절의
@@ -680,10 +1384,15 @@ overlay 색상 의미:
 | 색상 | 의미 |
 |---|---|
 | 회색 | 임계값 이하로 거의 같은 픽셀 |
-| 빨강 | rhwp 쪽에만 잉크가 있거나 rhwp가 더 많이 그린 후보 |
-| 파랑 | PDF 쪽에만 잉크가 있거나 PDF 기준에만 보이는 후보 |
+| 파랑 | rhwp 쪽에만 잉크가 있거나 rhwp가 더 많이 그린 후보 |
+| 빨강 | PDF 쪽에만 잉크가 있거나 PDF 기준에만 보이는 후보 |
 | 주황 | 양쪽 모두 잉크가 있지만 위치/색상 차이가 큰 후보 |
 | 연분홍 | 배경/anti-aliasing 계열 차이 후보 |
+
+standalone overlay와 review PNG에 이 범례를 함께 표시한다. 이는 원문 글자색이 아닌
+차이의 소속을 나타낸다. 예를 들어 PDF에 없는 RHWP 그래프는 파랑으로 표시한다.
+범례가 없는 과거 캡처는 색상 규약이 반대였으므로 최신 코드로 다시 생성하고,
+`overlay_metrics.json`의 `overlay_color_legend`와 생성 source를 확인한다.
 
 `overlay/overlay_metrics.json`에는 다음 보조 지표가 기록된다.
 
@@ -692,7 +1401,8 @@ overlay 색상 의미:
 | `pixel_match_percent` | 전체 canvas 픽셀 중 임계값 이하로 일치한 비율 |
 | `ink_match_percent` | 양쪽 중 하나라도 내용 픽셀인 영역에서 일치한 비율 |
 | `visual_accuracy_proxy_percent` | 자동 시각 판정 보조 일치율. 잉크 영역이 있으면 `ink_match_percent`, 없으면 `pixel_match_percent` |
-| `tolerant_content_match_percent` | 내용 실루엣의 상대편이 `tolerant_content_match_radius_px` 이웃에 있을 때 일치로 보는 기하 보조값 |
+| `silhouette_raw_match_percent` | 색상 경계 보정 전2px 이웃 허용 실루엣 일치율.90% gate·devel 대비 무회귀·98% px 회귀의 판정값 |
+| `tolerant_content_match_percent` | raw에 같은 위치의 유사 색상 픽셀 경계 보정을 더한 진단용 값. gate 판정에 사용하지 않음 |
 | `diff_bbox` | 차이가 난 픽셀들의 bounding box |
 | `mean_abs_channel_delta` | RGB 채널 평균 절대 차이 |
 | `max_channel_delta` | 페이지 내 최대 RGB 채널 차이 |
@@ -709,14 +1419,23 @@ PDF raster와 rhwp raster가 얼마나 비슷한지를 보여주는 자동 보�
 - `ink_match_percent = 100 * (1 - ink_diff_pixels / ink_union_pixels)` 이다.
 - `visual_accuracy_proxy_percent`는 잉크 영역이 있으면 `ink_match_percent`, 잉크 영역이 없으면
   `pixel_match_percent`를 쓴다.
-- `tolerant_content_match_percent`는 기본 2px 이웃까지 허용한 내용 실루엣 일치율이다. 글꼴
-  anti-aliasing·sub-pixel rasterization의 프린지를 기하 위치 차이와 분리해 보여 주기 위한 값이며,
-  `ink_match_percent`나 `visual_accuracy_proxy_percent`를 대체하지 않는다. 다만 PR review에서는 위
-  `PR review 실루엣 gate`에 따라 90% 미만을 재검토 신호이자 보류 조건으로 사용한다.
+- `silhouette_raw_match_percent`는 기본2px 이웃까지 허용한 내용 실루엣의 색상 경계 보정 전 값이다.
+  `PR review 실루엣 gate`는 이 raw 값이90% 미만이면 재검토·보류로 판정한다.98% px 허용과
+  devel 대비 하락 비교도 raw를 쓴다. raw는 엄격 RGB 픽셀 일치율을 뜻하지 않는다.
+- `tolerant_content_match_percent`는 이진화 경계에 걸친 유사 색상 픽셀을 추가로 일치 처리한
+  진단값이다. raw가 미달하면 이 값이90% 또는98%를 넘어도 통과로 바꾸지 않는다.
 
-따라서 이 값은 "자동 시각 판정 정확도"가 아니라 "내용 픽셀 중심 raster 일치율"에 가깝다. 폰트,
-anti-aliasing, PDF rasterizer, 전체 위치 이동의 영향을 크게 받으므로, 낮은 값은 우선 검토 신호이지
-그 자체로 불합격 판정은 아니다.
+**90% 이상이어도 수식 모양·장평·미세 간격이 정확하다는 뜻은 아니다.** 변경 영역·알려진 차이·
+사용자 지적 영역을 독립 Print PDF와 변경 전·후 Native/fresh WASM의 같은 내용·배율로 확대한다.
+전체 페이지에서 원점·앞뒤 내용의 배치를 확인하고, 확대 compare/overlay에서는 기호·정체/이탤릭·
+기준선·첨자·화살표·장식과 관계 기호 양쪽·본문·보기 번호·탭·줄 사이 간격을 직접 확인한다.
+점수 통과와 직접 판독 결과를 구분하며, 결함이 보이면 출력을 먼저 보정하고 다시 검증한다.
+확대는 진단용으로 사용하며 전체 TSV의 DPI·관용 거리·범위를 바꾸지 않는다. 상세 절차는
+[90% 통과 후 확대 판독](../pr_review/visual_fixture_evidence.md#90-통과-후-수식간격의-확대-판독)을 따른다.
+
+이 값은 내용 실루엣의 자동 보조 지표이며 글꼴·anti-aliasing·PDF rasterizer·전체 위치 이동의
+영향을 받는다. **PR 제출·검토에서는 한 페이지라도 90% 미만이면 재검토와 보류가 필수**다.
+점수와 확대 판독 결과를 함께 기록하고 출력 보정 후 같은 조건으로 다시 검증한다.
 
 ### glyph·PUA·제품명 표시 차이도 잡는 방법
 
@@ -755,11 +1474,10 @@ jq -r '.pages[] | [.page, .visual_accuracy_proxy_percent, .ink_match_percent, .p
   | sort -t $'\t' -k2,2n
 ```
 
-예를 들어 HWP 97 안내문의 `가. ᄒᆞᆫ글 드라이버 사용`은 rhwp render tree에 표준 옛자모가
-남아 있고, 기준 PDF에는 제품명 `한글`로 보일 수 있다. 이 경우 HWP3 parser만 바꾸거나 모든
-`ᄒᆞᆫ`을 현대화하면 실제 옛한글 문서를 훼손할 수 있다. **문서·CharShape·PDF로 증명된 제품명
-context만** paint-time projection 후보로 삼고, 일반 옛한글과 다른 문서는 negative regression으로
-보호한다.
+HWP 97 안내문의 아래아는 제품명에서도 유지된다. 한컴 2020 Print의 1·3·19쪽을
+확대하면 ‘ᄒᆞᆫ글’의 중성에 점이 보인다. 같은 문서에서 현대 ‘한’도 쓰인다.
+PDF의 글리프 윤곽과 원문의 문자·글자 모양을 함께 대조한다.
+[원본별 확대 판독](../../pr/assets/semanticist21-20261121/protected-fonts.md#표-안에-저장된-아래아)
 
 ## 결과 해석
 
@@ -792,7 +1510,7 @@ summary: /path/to/rhwp/output/task1274/summary.json
 
 권장 판정 기준:
 
-- `svg_pages == pdf_pages`는 기본 조건이다.
+- 원본 출력의 전체 쪽수와 독립 PDF 쪽수 일치는 기본 조건이다. PNG 경로의 `svg_pages=0`은 정상이다.
 - `overlay_contact_sheet.png`에서 빨강/파랑/주황이 본문 흐름에 집중되면 우선 검토한다.
 - `visual_accuracy_proxy_percent`는 자동 일치율 지표일 뿐 최종 시각 판정을 대체하지 않는다.
 - `flagged=0`이어도 낮은 `visual_accuracy_proxy_percent` 또는 옛자모·PUA·목록 marker가 있으면
@@ -882,3 +1600,35 @@ PR 리뷰/보고서에는 다음을 분리해 적는다.
 동일한 설정을 사용하며, 설정 파일 해시가 달라지면 이전 `--resume` 결과는 재사용하지 않는다.
 프로필 선언과 페이지 수만으로 PDF 일치를 판정하지 않는다. 대응 페이지의 내용과 폰트를
 직접 확인한다. JSON 형식과 지원 범위는 [폰트 환경 가이드](../font_environment.md)를 따른다.
+
+## 외부 연결 그림을 제외한 실루엣 비교
+
+한컴 Print 서버가 원본의 외부 연결 그림 경로에 접근하지 못하는 경우에는 원본 그림 컨트롤과
+실제 렌더 트리의 상자를 확인하고, 사용자 지시에 따라 `--silhouette-only
+--linked-image-exclusions <증거.json>`을 지정할 수 있다. 기본 비교는 바뀌지 않는다.
+대상은 하나의 원본·PDF 조합, 96dpi이며 `--resume`과 함께 쓸 수 없다.
+
+증거 JSON의 `kind`는 `linked-image-exclusions-v1`, `dpi`는 96이다. `source`와 `pdf`에는
+각각 `path`와 `sha256`을 기록한다. `regions`에는 1부터 시작하는 `page`, 정수 픽셀 사각형
+`rect_px`(`[왼쪽, 위, 오른쪽, 아래]`, 오른쪽·아래는 제외), 실제 `external_path`와
+`control`(`section0/para1/control0` 형식)을 기록한다. `assets`에는 WASM의 디코드에 사용할
+로컬 연결 그림의 `name`, `path`, `sha256`을 기록한다. 원본이 실제 요청한 basename과 공급
+목록이 일치해야 하며 각 파일의 해시도 확인한다. 외부 파일이 없으면 없는 그대로 기록하고
+다른 이미지로 대체하지 않는다.
+
+```bash
+venv/bin/python scripts/visual_sweep.py --silhouette-only \
+  --hwp <원본.hwp> --pdf <독립-print.pdf> \
+  --linked-image-exclusions <증거.json> --dpi 96 --compat 2022 \
+  --key <대상> --out <출력-디렉터리>
+```
+
+실제 대상과 증거의 원본·PDF 해시를 대조하고, 선택 쪽의 그림 컨트롤과 렌더 상자가 증거의
+사각형과 일치하는지 확인한다. 현재 렌더 트리에서 구역을 구별할 수 없으므로 단일 구역 문서의
+첫 구역 컨트롤만 허용한다. WASM은 해시가 확인된 로컬 연결 파일을 문서가 요청한 경우에만
+주입한다. 비교할 때만 양쪽 PNG에서 같은 영역을 흰색으로 처리하며 원본 PNG는 변경하지 않는다.
+TSV의 `excluded_linked_image_regions`와 manifest의 `excluded_regions`에 제외 내역을 남긴다.
+해당 상자와 겹치는 글자나 다른 내용도 비교되지 않으므로 전쪽 전체 픽셀 검증이나 100%로
+주장하지 않는다. 제외 밖의 raw 90% 미달은 그대로 재검토 상태이며, 통과하는 경우에도 이
+제외 비교만으로 최종 수용 판정을 내리지 않는다. 기존 raster를 `--png-pair`로 비교할 때도
+같은 옵션을 사용할 수 있으나, 별도 렌더 트리 대조는 호출자가 증거로 남겨야 한다.

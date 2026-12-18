@@ -1,10 +1,23 @@
 [package]
-name = "rhwp-password-crypto"
-version = "0.1.0"
+rust-version = "1.93.1"
+include = [
+    "/Cargo.toml",
+    "/src/**",
+    "/LICENSE",
+    "/NOTICE",
+    "/README.md"
+]
+name = "rp-rhwp-password-crypto"
+version = "0.1.1"
 edition = "2021"
 description = "Shared HWP3, HWP5, and HWPX password cryptography for rhwp"
 license = "MIT"
-publish = false
+publish = ["crates-io"]
+repository = "https://github.com/shinmyungyoon/rhwp"
+readme = "README.md"
+
+[lib]
+name = "rhwp_password_crypto"
 
 [dependencies]
 aes = "0.9"

@@ -3,8 +3,10 @@ name: Render Diff
 on:
   pull_request:
     branches: [main, devel]
-    types: [opened, reopened, synchronize]
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
     paths:
+      - 'AGENTS.md'
+      - 'CLAUDE.md'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'src/paint/**'
@@ -20,6 +22,8 @@ on:
       - 'assets/fonts/**'
       - 'ttfs/**'
       - 'scripts/renderer_baseline.py'
+      - 'scripts/measure_render_diff_wasm.py'
+      - 'scripts/wasm-pack-locked.sh'
       - 'scripts/renderer_baseline_manifest.json'
       - 'scripts/ci-impact-classifier.cjs'
       - 'scripts/generate_font_glyph_payload_fixture.py'
@@ -38,6 +42,23 @@ on:
       - '.github/workflows/render-diff.yml'
   workflow_dispatch:
     inputs:
+      wasm-profile:
+        description: 'Manual cost comparison only; pull requests always use release'
+        required: false
+        default: 'release'
+        type: choice
+        options:
+          - release
+          - dev
+      wasm-build-mode:
+        description: 'Manual comparison: auto preserves standard; cdylib is explicit opt-in'
+        required: false
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - standard
+          - cdylib
       fixtures:
         description: 'Comma-separated sample files under rhwp-studio/public/samples'
         required: false
@@ -64,12 +85,13 @@ env:
 # [Task #1192 F] 같은 PR 에 새 push 가 오면 진행 중 run 을 취소해 중복 실행 제거.
 # render-diff 는 pull_request 트리거 위주 — cancel-in-progress 는 PR 이벤트 한정.
 concurrency:
-  group: render-diff-${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  group: render-diff-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   preflight:
     name: Render Diff preflight
+    if: ${{ github.event.pull_request.draft != true }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -121,6 +143,16 @@ jobs:
 
             function isAllowedReviewPath(file) {
               const filename = file.filename;
+              if (file.previous_filename && (
+                !file.previous_filename.startsWith('mydocs/')
+                || renderContractPaths.has(file.previous_filename)
+              )) {
+                return false;
+              }
+              if (filename === 'AGENTS.md' || filename === 'CLAUDE.md') {
+                return !file.previous_filename
+                  && (file.status === 'added' || file.status === 'modified');
+              }
               if (filename.startsWith('mydocs/') && !renderContractPaths.has(filename)) {
                 return true;
               }
@@ -178,6 +210,7 @@ jobs:
               return filename.startsWith('.github/workflows/')
                 || filename.startsWith('.github/actions/')
                 || filename === 'scripts/ci-impact-classifier.cjs'
+                || filename === 'scripts/frontend-canvas-gates.mjs'
                 || filename === 'scripts/ci-impact-policy.cjs'
                 || filename === 'scripts/verify_review_only_merge_resolution.py';
             }
@@ -215,7 +248,7 @@ jobs:
                   const fields = new Map(entries);
                   if (entries.length !== fields.size || entries.some(([key, value]) => !key || !value)) return false;
                   const expectedFields = [
-                    'v', 'cv', 'mode', 'rfp', 'wf', 'rust', 'fe', 'render', 'skia', 'ql', 'b',
+                    'v', 'cv', 'mode', 'rfp', 'wf', 'rust', 'fe', 'fc', 'render', 'skia', 'ql', 'b',
                   ];
                   const target = String(latest.target_url || '').match(/\/actions\/runs\/(\d+)$/);
                   if (
@@ -223,7 +256,7 @@ jobs:
                     && latest.creator?.login === 'github-actions[bot]'
                     && fields.size === expectedFields.length
                     && expectedFields.every((field) => fields.has(field))
-                    && fields.get('v') === '6'
+                    && fields.get('v') === '9'
                     && fields.get('rfp') === '1'
                     && fields.get('b') === pr.base.sha
                     && target
@@ -352,6 +385,14 @@ jobs:
                 pull_number: pr.number,
                 per_page: 100,
               });
+              // REST 목록은 최대 3,000개이므로 전체 변경 수와 맞을 때만 좁게 판정한다.
+              const expectedPrFileCount = pr.changed_files;
+              if (!Number.isSafeInteger(expectedPrFileCount)
+                || expectedPrFileCount < 0
+                || prFiles.length !== expectedPrFileCount) {
+                setResult(false, 'pull-file-list-incomplete');
+                return;
+              }
               const hasCiExecutionSurfaceChange = prFiles.some((file) => (
                 isCiExecutionPath(file.filename)
                 || isCiExecutionPath(file.previous_filename || '')
@@ -381,12 +422,12 @@ jobs:
                 return;
               }
 
-              const latestCommitSha = commits.at(-1).sha;
-              const { data: latestCommit } = await github.rest.repos.getCommit({
-                owner,
-                repo,
-                ref: latestCommitSha,
-              });
+              const latestCommit = commits.at(-1);
+              const latestCommitSha = latestCommit.sha;
+              if (latestCommitSha !== pr.head.sha) {
+                setResult(false, 'review-tail-parent-mismatch');
+                return;
+              }
               if (isCurrentBaseUpdateMerge(latestCommit, pr.base.sha)) {
                 if (prFiles.some((file) => isCiExecutionPath(file.filename))) {
                   setResult(false, 'current-base-source-ci-execution-change');
@@ -421,14 +462,10 @@ jobs:
             let expectedSha = pr.head.sha;
 
             for (let index = commits.length - 1; index >= 0; index -= 1) {
-              const sha = commits[index].sha;
-              const { data: commit } = await github.rest.repos.getCommit({
-                owner,
-                repo,
-                ref: sha,
-              });
+              const commit = commits[index];
+              const sha = commit.sha;
               const parents = commit.parents || [];
-              if (sha !== expectedSha || commit.sha !== sha) {
+              if (sha !== expectedSha) {
                 setResult(false, 'review-tail-parent-mismatch');
                 return;
               }
@@ -449,13 +486,21 @@ jobs:
                 core.info(`including current-base update merge bridge ${sha}`);
                 continue;
               }
-              const files = commit.files || [];
-
-                // The commit endpoint may truncate very large file lists. Fall back to full Render Diff.
-                if (files.length === 0 || files.length >= 300) {
-                  setResult(false, `unusable-file-list:${sha}`);
-                  return;
+              // 300개를 넘는 증적 커밋도 끝까지 읽는다. API 상한에서는 전체 CI로 돌아간다.
+              const files = await github.paginate(github.rest.repos.getCommit, {
+                owner, repo, ref: sha, per_page: 100,
+              }, ({ data }) => {
+                if (data.sha !== sha || !Array.isArray(data.files) || !data.files.length) {
+                  throw new Error(`unusable-commit-file-page:${sha}`);
                 }
+                return data.files;
+              });
+              if (files.length === 0 || files.length >= 3000
+                || files.some((file) => !file?.filename)
+                || new Set(files.map((file) => file.filename)).size !== files.length) {
+                setResult(false, `unusable-file-list:${sha}`);
+                return;
+              }
 
               const reviewOnly = files.every((file) => isAllowedReviewPath(file));
               if (reviewOnly) {
@@ -645,6 +690,13 @@ jobs:
                 pull_number: context.payload.pull_request.number,
                 per_page: 100,
               });
+              // REST 목록은 최대 3,000개이므로 전체 변경 수와 맞을 때만 좁게 판정한다.
+              const expectedPrFileCount = context.payload.pull_request.changed_files;
+              if (!Number.isSafeInteger(expectedPrFileCount)
+                || expectedPrFileCount < 0
+                || files.length !== expectedPrFileCount) {
+                throw new Error('Pull request file inventory incomplete');
+              }
               writeInput({
                 eventName: context.eventName,
                 files: files.map((file) => ({
@@ -685,7 +737,7 @@ jobs:
 
   canvas-visual-diff:
     name: Canvas visual diff
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     needs: preflight
     if: ${{ always() && needs.preflight.outputs.fast_pass != 'true' && needs.preflight.outputs.render_required == 'true' }}
@@ -693,6 +745,8 @@ jobs:
       contents: read
     env:
       RHWP_CHROMIUM_BUILD_ID: '1660786'
+      RHWP_WASM_BUILD_MANIFEST: ${{ github.workspace }}/output/render-diff-build/build.json
+      RHWP_RENDER_DIFF_RHWP_BIN: ${{ github.workspace }}/target/debug/rhwp
 
     steps:
       - name: "Render Diff identity PR #${{ github.event.pull_request.number }} base ${{ github.event.pull_request.base.sha }}"
@@ -700,6 +754,32 @@ jobs:
         run: printf '%s\n' 'Render Diff identity recorded'
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # WASM과 Native 보고서 빌드가 같은 러너를 쓰므로 먼저 미사용 도구 공간을 확보한다.
+      - name: Free disk space (remove unused pre-installed toolchains)
+        run: |
+          set -euo pipefail
+          echo 'Disk space before cleanup:'
+          df -h /
+          df -B1 --output=source,size,used,avail,pcent,target /
+          available_gb=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+          if (( available_gb < 30 )); then
+            echo "Low disk space: ${available_gb}GB available; inspecting and removing unused toolchains."
+            for path in /usr/local/lib/android /usr/share/dotnet; do
+              if [[ -e "${path}" ]]; then
+                sudo du -sh "${path}"
+              else
+                echo "${path}: absent"
+              fi
+            done
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet
+          else
+            echo "Skip cleanup: ${available_gb}GB available"
+          fi
+
+          echo 'Disk space after cleanup:'
+          df -h /
+          df -B1 --output=source,size,used,avail,pcent,target /
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable 브랜치 (2026-08-01 시점)
@@ -749,6 +829,14 @@ jobs:
       # [Task #1667] Render Diff is PR-heavy; pull_request caches are scoped to
       # refs/pull/* and are not reused by other PRs. Keep PR runs restore-only,
       # and allow only trusted manual devel/main seed runs to save a cache.
+      - name: Resolve WASM build configuration
+        if: ${{ steps.pdf-raster-runtime.outputs.available == 'true' }}
+        id: wasm_configuration
+        env:
+          RHWP_WASM_PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs['wasm-profile'] || 'release' }}
+          RHWP_WASM_BUILD_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs['wasm-build-mode'] || 'standard' }}
+        run: python3 scripts/measure_render_diff_wasm.py --profile "$RHWP_WASM_PROFILE" --build-mode "$RHWP_WASM_BUILD_MODE" --describe-build >> "$GITHUB_OUTPUT"
+
       - name: Restore cargo registry & build cache
         if: ${{ steps.pdf-raster-runtime.outputs.available == 'true' }}
         id: render_diff_cargo_cache_restore
@@ -758,17 +846,32 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-render-diff-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-ubuntu-24.04-render-diff-cargo-v2-${{ steps.wasm_configuration.outputs.cache_variant }}-${{ hashFiles('rust-toolchain.toml', '**/Cargo.toml', '**/Cargo.lock', '.cargo/config*', 'scripts/wasm-pack-locked.sh') }}
           restore-keys: |
-            ${{ runner.os }}-render-diff-cargo-
+            ${{ runner.os }}-ubuntu-24.04-render-diff-cargo-v2-${{ steps.wasm_configuration.outputs.cache_variant }}-
 
       - name: Build WASM package
         if: ${{ steps.pdf-raster-runtime.outputs.available == 'true' }}
-        run: wasm-pack build --target web --dev
+        env:
+          RHWP_WASM_PROFILE: ${{ steps.wasm_configuration.outputs.profile }}
+          RHWP_WASM_BUILD_MODE: ${{ steps.wasm_configuration.outputs.build_mode }}
+          RHWP_CARGO_CACHE_HIT: ${{ steps.render_diff_cargo_cache_restore.outputs.cache-hit || 'false' }}
+          RHWP_CARGO_CACHE_MATCHED_KEY: ${{ steps.render_diff_cargo_cache_restore.outputs.cache-matched-key }}
+        run: python3 scripts/measure_render_diff_wasm.py --profile "$RHWP_WASM_PROFILE" --build-mode "$RHWP_WASM_BUILD_MODE"
 
       - name: Build native CLI for PDF report
         if: ${{ steps.pdf-raster-runtime.outputs.available == 'true' }}
         run: cargo build --features native-skia --bin rhwp
+
+      - name: Record native CLI build evidence
+        if: ${{ steps.pdf-raster-runtime.outputs.available == 'true' }}
+        continue-on-error: true
+        run: |
+          native_sha=$(git rev-parse HEAD)
+          native_digest=$(sha256sum "${RHWP_RENDER_DIFF_RHWP_BIN#"$GITHUB_WORKSPACE"/}")
+          mkdir -p output/render-diff-build
+          printf 'source_sha %s\nsha256 %s\n' "$native_sha" "$native_digest" \
+            > output/render-diff-build/native-build.txt
 
       - name: Save cargo registry & build cache
         if: ${{ steps.pdf-raster-runtime.outputs.available == 'true' && github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/devel' || github.ref == 'refs/heads/main') && steps.render_diff_cargo_cache_restore.outputs.cache-hit != 'true' }}
@@ -778,11 +881,11 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-render-diff-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ steps.render_diff_cargo_cache_restore.outputs.cache-primary-key }}
 
       - name: Setup Node.js
         if: ${{ steps.pdf-raster-runtime.outputs.available == 'true' }}
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
 
@@ -790,6 +893,12 @@ jobs:
         if: ${{ steps.pdf-raster-runtime.outputs.available == 'true' }}
         working-directory: rhwp-studio
         run: npm ci
+
+      # 글꼴 등록 계약은 설치 Chrome의 정상 sandbox로 실행한다.
+      # 실제 Render Diff의 고정 Chromium과 캡처 조건은 아래에서 별도로 준비한다.
+      - name: Validate Visual Sweep Canvas font registration
+        if: ${{ steps.pdf-raster-runtime.outputs.available == 'true' }}
+        run: node --test scripts/tests/visual-sweep-font-registration-browser.test.mjs
 
       - name: Install Chromium
         if: ${{ steps.pdf-raster-runtime.outputs.available == 'true' }}
@@ -812,6 +921,8 @@ jobs:
           node --check e2e/renderer-baseline-native-diff.mjs
           node e2e/renderer-baseline-native-diff.mjs --self-test
           node --check e2e/run-render-diff.mjs
+          node --test tests/wasm-artifact-check.test.ts
+          python3 -m unittest discover -s ../scripts/tests -p test_render_diff_workflow.py
           python3 -m py_compile ../scripts/renderer_baseline.py
           npm run e2e:renderer-contract
           npm run e2e:canvaskit-font-coverage
@@ -831,7 +942,6 @@ jobs:
           RHWP_RENDER_DIFF_DIRECT_PDF_GATE: '1'
           RHWP_RENDER_DIFF_DIRECT_PDF_MAX_RATIO: '0.02'
           RHWP_RENDER_DIFF_DIRECT_PDF_RASTER_DPI: '144'
-          RHWP_RENDER_DIFF_RHWP_BIN: ../target/debug/rhwp
         run: npm run e2e:render-diff:ci
 
       - name: Run selected CanvasKit readiness gate
@@ -843,22 +953,23 @@ jobs:
           --readiness-only
           --output output/renderer-baseline/canvaskit-readiness
 
-      - name: Add render diff summary
+      - name: Index existing visual comparison evidence
         if: ${{ always() && steps.pdf-raster-runtime.outputs.available == 'true' }}
-        working-directory: rhwp-studio
+        continue-on-error: true
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_EVENT_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          for summary in \
-            e2e/screenshots/render-diff/summary.md \
-            e2e/screenshots/render-diff/pdf-summary.md \
-            ../output/renderer-baseline/canvaskit-readiness/baseline-report.md
-          do
-            if [ -f "$summary" ]; then
-              cat "$summary" >> "$GITHUB_STEP_SUMMARY"
-              printf '\n\n' >> "$GITHUB_STEP_SUMMARY"
-            fi
-          done
+          mkdir -p output/render-diff-build
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          index=$(mktemp)
+          trap 'rm -f "$index"' EXIT
+          python3 scripts/render_diff_evidence.py . --run-url "$run_url" --pr-head "$PR_HEAD" \
+            --pr-event-base "$PR_EVENT_BASE" --checkout . --json-output output/render-diff-build/evidence.json > "$index"
+          mv "$index" output/render-diff-build/evidence.md
 
       - name: Upload render diff artifacts
+        id: render-artifacts
         if: ${{ always() && steps.pdf-raster-runtime.outputs.available == 'true' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -866,7 +977,50 @@ jobs:
           path: |
             rhwp-studio/e2e/screenshots/render-diff/
             output/e2e/
+            output/render-diff-build/
             output/renderer-baseline/canvaskit-readiness/
             target/rhwp-studio-vite.log
           if-no-files-found: ignore
           retention-days: 14
+
+      - name: Upload render diff index
+        if: ${{ always() && steps.pdf-raster-runtime.outputs.available == 'true' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: render-diff-index-${{ github.run_id }}-${{ github.run_attempt }}
+          path: output/render-diff-build/evidence.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Add render diff summary
+        if: ${{ always() && steps.pdf-raster-runtime.outputs.available == 'true' }}
+        env:
+          ARTIFACT_URL: ${{ steps.render-artifacts.outputs.artifact-url }}
+        run: |
+          if [ -n "$ARTIFACT_URL" ]; then
+            printf '[Download Render Diff evidence](%s)\n\n' "$ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f output/render-diff-build/evidence.md ]; then
+            cat output/render-diff-build/evidence.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          cd rhwp-studio
+          details_open=false
+          for summary in \
+            e2e/screenshots/render-diff/summary.md \
+            e2e/screenshots/render-diff/pdf-summary.md \
+            ../output/renderer-baseline/canvaskit-readiness/baseline-report.md \
+            ../output/render-diff-build/summary.md
+          do
+            if [ -f "$summary" ]; then
+              if [ "$details_open" = false ]; then
+                printf '\n<details><summary>페이지별 결과 및 진단</summary>\n\n' >> "$GITHUB_STEP_SUMMARY"
+                details_open=true
+              fi
+              cat "$summary" >> "$GITHUB_STEP_SUMMARY"
+              printf '\n\n' >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          if [ "$details_open" = true ]; then
+            printf '</details>\n' >> "$GITHUB_STEP_SUMMARY"
+          fi

@@ -30,7 +30,7 @@ fn section_xml_of(bytes: &[u8]) -> String {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("ZIP 열기");
     let names: Vec<String> = zip
         .file_names()
-        .map(|name| name.expect("valid ZIP entry name").into_owned())
+        .map(|name| name.expect("ZIP 엔트리 이름").into_owned())
         .collect();
     let mut xml = String::new();
     for name in names {
@@ -103,7 +103,7 @@ fn pack_section_into_hansel(fixture_section: &str) -> Vec<u8> {
         .compression_method(zip::CompressionMethod::Deflated);
     let names: Vec<String> = src
         .file_names()
-        .map(|name| name.expect("valid ZIP entry name").into_owned())
+        .map(|name| name.expect("ZIP 엔트리 이름").into_owned())
         .collect();
     for name in names {
         let mut data = Vec::new();

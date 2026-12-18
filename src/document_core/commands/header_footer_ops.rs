@@ -11,7 +11,8 @@ use crate::document_core::helpers::{
     parse_json_i16_array, parse_para_shape_mods,
 };
 use crate::document_core::{
-    header_footer_apply_from_u8, header_footer_apply_to_u8, ClipboardData, DocumentCore,
+    header_footer_apply_from_u8, header_footer_apply_to_u8, master_page_slot, ClipboardData,
+    DocumentCore,
 };
 use crate::error::HwpError;
 use crate::model::control::Control;
@@ -61,6 +62,24 @@ impl DocumentCore {
                 self.document.sections.len()
             )));
         }
+        if let Some(slot) = master_page_slot(apply_to) {
+            let section = &self.document.sections[section_idx];
+            let Some(master) = section.section_def.master_pages.get(slot) else {
+                return Ok("{\"ok\":true,\"exists\":false}".to_string());
+            };
+            let text = master
+                .paragraphs
+                .iter()
+                .map(|p| p.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Ok(format!(
+                "{{\"ok\":true,\"exists\":true,\"kind\":\"master\",\"applyTo\":{},\"paraCount\":{},\"text\":\"{}\"}}",
+                apply_to,
+                master.paragraphs.len(),
+                super::super::helpers::json_escape(&text)
+            ));
+        }
         let apply = header_footer_apply_from_u8(apply_to);
         if let Some((pi, ci)) = self.find_header_footer_control(section_idx, is_header, apply) {
             let section = &self.document.sections[section_idx];
@@ -97,6 +116,11 @@ impl DocumentCore {
         is_header: bool,
         apply_to: u8,
     ) -> Result<String, HwpError> {
+        if master_page_slot(apply_to).is_some() {
+            return Err(HwpError::RenderError(
+                "바탕쪽은 바탕쪽 API로 만들고 지웁니다".to_string(),
+            ));
+        }
         if section_idx >= self.document.sections.len() {
             return Err(HwpError::RenderError(format!(
                 "구역 인덱스 {} 범위 초과 (총 {}개)",
@@ -171,6 +195,13 @@ impl DocumentCore {
         ))
     }
 
+    /// 바탕쪽을 고쳤으면 HWP 저장이 읽는 문단의 구역 정의에도 옮긴다.
+    fn sync_master_page_edit(&mut self, section_idx: usize, apply_to: u8) {
+        if master_page_slot(apply_to).is_some() {
+            self.sync_section_def_controls_from_section(section_idx);
+        }
+    }
+
     /// 머리말/꼬리말 내부 문단에 대한 가변 참조를 얻는다.
     fn get_hf_paragraph_mut(
         &mut self,
@@ -179,6 +210,16 @@ impl DocumentCore {
         apply_to: u8,
         hf_para_idx: usize,
     ) -> Result<&mut Paragraph, HwpError> {
+        if master_page_slot(apply_to).is_some() {
+            let paragraphs = self.get_hf_paragraphs_mut(section_idx, is_header, apply_to)?;
+            let count = paragraphs.len();
+            return paragraphs.get_mut(hf_para_idx).ok_or_else(|| {
+                HwpError::RenderError(format!(
+                    "바탕쪽 문단 인덱스 {} 범위 초과 (총 {}개)",
+                    hf_para_idx, count
+                ))
+            });
+        }
         let apply = header_footer_apply_from_u8(apply_to);
         let (pi, ci) = self
             .find_header_footer_control(section_idx, is_header, apply)
@@ -227,6 +268,12 @@ impl DocumentCore {
         apply_to: u8,
         hf_para_idx: usize,
     ) -> Option<&Paragraph> {
+        if master_page_slot(apply_to).is_some() {
+            return self
+                .get_hf_paragraphs_ref(section_idx, is_header, apply_to)
+                .ok()?
+                .get(hf_para_idx);
+        }
         let apply = header_footer_apply_from_u8(apply_to);
         let (pi, ci) = self.find_header_footer_control(section_idx, is_header, apply)?;
         let ctrl = &self.document.sections[section_idx].paragraphs[pi].controls[ci];
@@ -244,6 +291,9 @@ impl DocumentCore {
         is_header: bool,
         apply_to: u8,
     ) -> Result<&[Paragraph], HwpError> {
+        if let Some(slot) = master_page_slot(apply_to) {
+            return Ok(&self.master_page_ref(section_idx, slot)?.paragraphs);
+        }
         let apply = header_footer_apply_from_u8(apply_to);
         let (pi, ci) = self
             .find_header_footer_control(section_idx, is_header, apply)
@@ -266,6 +316,9 @@ impl DocumentCore {
         is_header: bool,
         apply_to: u8,
     ) -> Result<&mut Vec<Paragraph>, HwpError> {
+        if let Some(slot) = master_page_slot(apply_to) {
+            return Ok(&mut self.master_page_mut(section_idx, slot)?.paragraphs);
+        }
         let apply = header_footer_apply_from_u8(apply_to);
         let (pi, ci) = self
             .find_header_footer_control(section_idx, is_header, apply)
@@ -299,14 +352,34 @@ impl DocumentCore {
             )));
         }
 
+        // 바탕쪽이 아닌 머리말·꼬리말의 활성 누름틀 주소는 그 정의를 가진 본문 문단에서 시작한다.
+        let active = master_page_slot(apply_to)
+            .is_none()
+            .then(|| {
+                self.find_header_footer_control(
+                    section_idx,
+                    is_header,
+                    header_footer_apply_from_u8(apply_to),
+                )
+            })
+            .flatten()
+            .and_then(|(host, control)| {
+                super::text_editing::active_field_control(
+                    self.active_field.as_ref(),
+                    section_idx,
+                    host,
+                    Some(&[(control, 0, hf_para_idx)]),
+                )
+            });
         let hf_para = self.get_hf_paragraph_mut(section_idx, is_header, apply_to, hf_para_idx)?;
         let new_chars_count = text.chars().count();
-        let inserted_at = hf_para.insert_text_at(char_offset, text);
+        let inserted_at = super::text_editing::insert_area_text(hf_para, char_offset, text, active);
 
         // 리플로우 (머리말/꼬리말 영역 폭 기반)
         self.reflow_hf_paragraph(section_idx, is_header, apply_to, hf_para_idx);
 
         // raw 스트림 무효화, 재페이지네이션
+        self.sync_master_page_edit(section_idx, apply_to);
         self.document.sections[section_idx].raw_stream = None;
         self.mark_section_dirty(section_idx);
         self.paginate_if_needed();
@@ -359,12 +432,13 @@ impl DocumentCore {
             .skip(actual_offset)
             .take(count)
             .collect();
-        hf_para.delete_text_at(actual_offset, count);
+        hf_para.delete_text_at_removing_owned_controls(actual_offset, count);
 
         // 리플로우
         self.reflow_hf_paragraph(section_idx, is_header, apply_to, hf_para_idx);
 
         // raw 스트림 무효화, 재페이지네이션
+        self.sync_master_page_edit(section_idx, apply_to);
         self.document.sections[section_idx].raw_stream = None;
         self.mark_section_dirty(section_idx);
         self.paginate_if_needed();
@@ -406,22 +480,14 @@ impl DocumentCore {
             )));
         }
 
-        let apply = header_footer_apply_from_u8(apply_to);
-        let (pi, ci) = self
-            .find_header_footer_control(section_idx, is_header, apply)
-            .ok_or_else(|| {
-                let kind = if is_header { "머리말" } else { "꼬리말" };
-                HwpError::RenderError(format!("{}이 존재하지 않습니다", kind))
-            })?;
-
-        // 문단 분할
-        let new_para = {
-            let ctrl = &mut self.document.sections[section_idx].paragraphs[pi].controls[ci];
-            let paragraphs = match ctrl {
-                Control::Header(h) => &mut h.paragraphs,
-                Control::Footer(f) => &mut f.paragraphs,
-                _ => return Err(HwpError::RenderError("컨트롤 타입 불일치".to_string())),
-            };
+        // 문단 분할 (바탕쪽도 같은 문단 목록 접근자를 쓴다)
+        // 되살릴 문단 정보가 있을 때만 문단 모양 표를 빌린다(아래 가변 대여와 겹치지 않게 복사).
+        let para_shapes = restore_meta
+            .as_ref()
+            .map(|_| self.document.doc_info.para_shapes.clone())
+            .unwrap_or_default();
+        {
+            let paragraphs = self.get_hf_paragraphs_mut(section_idx, is_header, apply_to)?;
             if hf_para_idx >= paragraphs.len() {
                 return Err(HwpError::RenderError(format!(
                     "문단 인덱스 {} 범위 초과",
@@ -430,27 +496,17 @@ impl DocumentCore {
             }
             let mut new_para = paragraphs[hf_para_idx].split_at(char_offset);
             if let Some(meta) = restore_meta {
-                restore_para_meta(&mut new_para, meta, &self.document.doc_info.para_shapes);
+                restore_para_meta(&mut new_para, meta, &para_shapes);
             }
-            new_para
-        };
-
-        // 새 문단 삽입
-        let new_para_idx = hf_para_idx + 1;
-        {
-            let ctrl = &mut self.document.sections[section_idx].paragraphs[pi].controls[ci];
-            let paragraphs = match ctrl {
-                Control::Header(h) => &mut h.paragraphs,
-                Control::Footer(f) => &mut f.paragraphs,
-                _ => unreachable!(),
-            };
-            paragraphs.insert(new_para_idx, new_para);
+            paragraphs.insert(hf_para_idx + 1, new_para);
         }
+        let new_para_idx = hf_para_idx + 1;
 
         // 리플로우
         self.reflow_hf_paragraph(section_idx, is_header, apply_to, hf_para_idx);
         self.reflow_hf_paragraph(section_idx, is_header, apply_to, new_para_idx);
 
+        self.sync_master_page_edit(section_idx, apply_to);
         self.document.sections[section_idx].raw_stream = None;
         self.mark_section_dirty(section_idx);
         self.paginate_if_needed();
@@ -486,24 +542,11 @@ impl DocumentCore {
             ));
         }
 
-        let apply = header_footer_apply_from_u8(apply_to);
-        let (pi, ci) = self
-            .find_header_footer_control(section_idx, is_header, apply)
-            .ok_or_else(|| {
-                let kind = if is_header { "머리말" } else { "꼬리말" };
-                HwpError::RenderError(format!("{}이 존재하지 않습니다", kind))
-            })?;
-
-        // 병합
+        // 병합 (바탕쪽도 같은 문단 목록 접근자를 쓴다)
         let merge_offset;
         let removed_meta;
         {
-            let ctrl = &mut self.document.sections[section_idx].paragraphs[pi].controls[ci];
-            let paragraphs = match ctrl {
-                Control::Header(h) => &mut h.paragraphs,
-                Control::Footer(f) => &mut f.paragraphs,
-                _ => return Err(HwpError::RenderError("컨트롤 타입 불일치".to_string())),
-            };
+            let paragraphs = self.get_hf_paragraphs_mut(section_idx, is_header, apply_to)?;
             if hf_para_idx >= paragraphs.len() {
                 return Err(HwpError::RenderError(format!(
                     "문단 인덱스 {} 범위 초과",
@@ -519,6 +562,7 @@ impl DocumentCore {
         let prev_idx = hf_para_idx - 1;
         self.reflow_hf_paragraph(section_idx, is_header, apply_to, prev_idx);
 
+        self.sync_master_page_edit(section_idx, apply_to);
         self.document.sections[section_idx].raw_stream = None;
         self.mark_section_dirty(section_idx);
         self.paginate_if_needed();
@@ -547,21 +591,7 @@ impl DocumentCore {
                 section_idx
             )));
         }
-        let apply = header_footer_apply_from_u8(apply_to);
-        let (pi, ci) = self
-            .find_header_footer_control(section_idx, is_header, apply)
-            .ok_or_else(|| {
-                let kind = if is_header { "머리말" } else { "꼬리말" };
-                HwpError::RenderError(format!("{}이 존재하지 않습니다", kind))
-            })?;
-
-        let ctrl = &self.document.sections[section_idx].paragraphs[pi].controls[ci];
-        let paragraphs = match ctrl {
-            Control::Header(h) => &h.paragraphs,
-            Control::Footer(f) => &f.paragraphs,
-            _ => return Err(HwpError::RenderError("컨트롤 타입 불일치".to_string())),
-        };
-
+        let paragraphs = self.get_hf_paragraphs_ref(section_idx, is_header, apply_to)?;
         let para_count = paragraphs.len();
         let (char_count, text) = if let Some(paragraph) = paragraphs.get(hf_para_idx) {
             (paragraph.text.chars().count(), paragraph.text.as_str())
@@ -668,6 +698,7 @@ impl DocumentCore {
         for hf_para_idx in 0..para_count {
             self.reflow_hf_paragraph(section_idx, is_header, apply_to, hf_para_idx);
         }
+        self.sync_master_page_edit(section_idx, apply_to);
         self.document.sections[section_idx].raw_stream = None;
         self.rebuild_section(section_idx);
         self.event_log
@@ -829,6 +860,7 @@ impl DocumentCore {
         }
 
         let mut mods = parse_char_shape_mods(props_json);
+        self.resolve_font_name_mods(&mut mods)?;
         if json_has_border_keys(props_json) {
             mods.border_fill_id = Some(self.create_border_fill_from_json(props_json));
         }
@@ -875,6 +907,7 @@ impl DocumentCore {
                 self.reflow_hf_paragraph(section_idx, is_header, apply_to, *hf_para_idx);
             }
         }
+        self.sync_master_page_edit(section_idx, apply_to);
         self.document.sections[section_idx].raw_stream = None;
         self.rebuild_section(section_idx);
         for (hf_para_idx, range_start, range_end) in changed_paragraphs {
@@ -895,6 +928,11 @@ impl DocumentCore {
         is_header: bool,
         apply_to: u8,
     ) -> Result<String, HwpError> {
+        if master_page_slot(apply_to).is_some() {
+            return Err(HwpError::RenderError(
+                "바탕쪽은 바탕쪽 API로 만들고 지웁니다".to_string(),
+            ));
+        }
         if section_idx >= self.document.sections.len() {
             return Err(HwpError::RenderError(format!(
                 "구역 인덱스 {} 범위 초과 (총 {}개)",
@@ -1092,7 +1130,7 @@ impl DocumentCore {
     }
 
     /// 머리말/꼬리말 문단 리플로우
-    fn reflow_hf_paragraph(
+    pub(crate) fn reflow_hf_paragraph(
         &mut self,
         section_idx: usize,
         is_header: bool,
@@ -1130,21 +1168,15 @@ impl DocumentCore {
         let final_width = (available_width - margin_left - margin_right).max(0.0);
 
         // 가변 참조로 리플로우 실행
-        let apply = header_footer_apply_from_u8(apply_to);
-        if let Some((pi, ci)) = self.find_header_footer_control(section_idx, is_header, apply) {
-            let ctrl = &mut self.document.sections[section_idx].paragraphs[pi].controls[ci];
-            let paragraphs = match ctrl {
-                Control::Header(h) => &mut h.paragraphs,
-                Control::Footer(f) => &mut f.paragraphs,
-                _ => return,
-            };
+        let dpi = self.dpi;
+        if let Ok(paragraphs) = self.get_hf_paragraphs_mut(section_idx, is_header, apply_to) {
             if let Some(para) = paragraphs.get_mut(hf_para_idx) {
                 // 머리말/꼬리말 본문 상자 — 본문 열과 별개 흐름이므로 미스냅.
                 reflow_line_segs(
                     para,
-                    ParagraphBox::content_width_px(final_width, self.dpi),
+                    ParagraphBox::content_width_px(final_width, dpi),
                     &styles,
-                    self.dpi,
+                    dpi,
                 );
             }
         }
@@ -1233,6 +1265,7 @@ impl DocumentCore {
             self.reflow_hf_paragraph(section_idx, is_header, apply_to, hf_para_idx);
         }
 
+        self.sync_master_page_edit(section_idx, apply_to);
         self.document.sections[section_idx].raw_stream = None;
         self.rebuild_section(section_idx);
         self.event_log.push(DocumentEvent::ParaFormatChanged {
@@ -1271,6 +1304,7 @@ impl DocumentCore {
 
         self.reflow_hf_paragraph(section_idx, is_header, apply_to, hf_para_idx);
 
+        self.sync_master_page_edit(section_idx, apply_to);
         self.document.sections[section_idx].raw_stream = None;
         self.mark_section_dirty(section_idx);
         self.paginate_if_needed();
@@ -1311,6 +1345,11 @@ impl DocumentCore {
         apply_to: u8,
         template_id: u8,
     ) -> Result<String, HwpError> {
+        if master_page_slot(apply_to).is_some() {
+            return Err(HwpError::RenderError(
+                "바탕쪽은 바탕쪽 API로 만들고 지웁니다".to_string(),
+            ));
+        }
         if section_idx >= self.document.sections.len() {
             return Err(HwpError::RenderError(format!(
                 "구역 인덱스 {} 범위 초과",
@@ -1440,11 +1479,10 @@ impl DocumentCore {
                 .document
                 .find_or_create_char_shape(base_char_id, &char_mods);
 
-            let hf_para = self.get_hf_paragraph_mut(section_idx, is_header, apply_to, 0)?;
-            // 전체 텍스트에 새 CharShape 적용
-            for cs in &mut hf_para.char_shapes {
-                cs.char_shape_id = new_char_id;
-            }
+            // 새 머리말 문단(`Paragraph::default()`)은 글자 모양 목록이 비어 있다. 기존 항목만
+            // 바꾸면 어느 글자에도 붙지 않으므로 문단 전체를 새 모양 하나로 둔다.
+            self.get_hf_paragraph_mut(section_idx, is_header, apply_to, 0)?
+                .set_single_char_shape(new_char_id);
         }
 
         // 10) 리플로우 + 스타일 재해소 + 재페이지네이션
@@ -1461,9 +1499,9 @@ fn is_hf_field_marker(ch: char) -> bool {
     matches!(ch, '\u{0015}'..='\u{0017}')
 }
 
-/// 저장할 문서에 머리말/꼬리말 필드 마커가 있는지 — 없으면 저장 사본을 만들 필요가 없다.
+/// 저장할 문서에 머리말/꼬리말·바탕쪽 필드 마커가 있는지 — 없으면 저장 사본을 만들 필요가 없다.
 pub(crate) fn has_header_footer_field_markers(document: &crate::model::document::Document) -> bool {
-    document
+    let header_footer = document
         .sections
         .iter()
         .flat_map(|section| section.paragraphs.iter())
@@ -1472,11 +1510,52 @@ pub(crate) fn has_header_footer_field_markers(document: &crate::model::document:
             Control::Header(header) => header.paragraphs.as_slice(),
             Control::Footer(footer) => footer.paragraphs.as_slice(),
             _ => &[],
-        })
+        });
+    let master_pages = document
+        .sections
+        .iter()
+        .flat_map(|section| section.section_def.master_pages.iter())
+        .flat_map(|master| master.paragraphs.iter());
+    header_footer
+        .chain(master_pages)
         .any(|para| para.text.chars().any(is_hf_field_marker))
 }
 
+/// 필드 마커를 낮출 문단: 머리말/꼬리말, 그다음 바탕쪽.
+///
+/// 바탕쪽은 두 곳에 있다. HWPX 저장과 HWP 확장 바탕쪽은 구역의 `section_def` 를, HWP 기본
+/// 바탕쪽은 문단 안 구역 정의 컨트롤 사본을 쓴다(`sync_master_page_edit` 가 맞춰 둔다).
+/// 두 사본을 모두 낮춰야 어느 형식으로 저장해도 필드가 남는다.
+fn hf_field_paragraphs_mut(document: &mut crate::model::document::Document) -> Vec<&mut Paragraph> {
+    let mut header_footer = Vec::new();
+    let mut master_pages = Vec::new();
+    for section in &mut document.sections {
+        for master in &mut section.section_def.master_pages {
+            master_pages.extend(master.paragraphs.iter_mut());
+        }
+        for ctrl in section
+            .paragraphs
+            .iter_mut()
+            .flat_map(|para| para.controls.iter_mut())
+        {
+            match ctrl {
+                Control::Header(header) => header_footer.extend(header.paragraphs.iter_mut()),
+                Control::Footer(footer) => header_footer.extend(footer.paragraphs.iter_mut()),
+                Control::SectionDef(section_def) => {
+                    for master in &mut section_def.master_pages {
+                        master_pages.extend(master.paragraphs.iter_mut());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    header_footer.extend(master_pages);
+    header_footer
+}
+
 /// 저장 사본의 머리말/꼬리말 필드 마커를 한컴이 만든 머리말과 같은 컨트롤로 바꾼다.
+/// 바탕쪽 문단도 같은 편집 API로 마커를 받으므로 함께 바꾼다(#9873).
 ///
 /// 편집 중에는 필드가 마커 한 글자다 — 되돌리기(#3212)·캐럿(#3216)·파일 이름 갱신(#1144)이
 /// 모두 그 한 글자에 기대므로 편집 문서는 그대로 두고 저장 사본에서만 바꾼다. 마커를 그대로
@@ -1505,17 +1584,7 @@ pub(crate) fn lower_header_footer_field_markers(
     }
     let mut next_field_id = max_field_id.saturating_add(1);
 
-    let hf_paragraphs = document
-        .sections
-        .iter_mut()
-        .flat_map(|section| section.paragraphs.iter_mut())
-        .flat_map(|para| para.controls.iter_mut())
-        .flat_map(|ctrl| match ctrl {
-            Control::Header(header) => header.paragraphs.iter_mut(),
-            Control::Footer(footer) => footer.paragraphs.iter_mut(),
-            _ => Default::default(),
-        });
-    for para in hf_paragraphs {
+    for para in hf_field_paragraphs_mut(document) {
         let markers: Vec<(usize, char)> = para
             .text
             .chars()
@@ -1672,6 +1741,7 @@ mod tests {
                 ..Default::default()
             },
             paragraphs: vec![Paragraph::default()],
+            trailing_lists: None,
             raw_stream: None,
             raw_provenance: None,
         };
@@ -2247,6 +2317,7 @@ mod tests {
                 ..Default::default()
             },
             paragraphs: vec![Paragraph::default()],
+            trailing_lists: None,
             raw_stream: None,
             raw_provenance: None,
         };

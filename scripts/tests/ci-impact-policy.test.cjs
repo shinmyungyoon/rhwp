@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+require('./ci-impact-policy-pr-association-contract.cjs');
 
 const { classifyChanges } = require('../ci-impact-classifier.cjs');
 const {
@@ -153,7 +154,10 @@ function ciJobs(classification, fastPass = false) {
     package: ['skipped', 'success'],
   }[classification.frontend_mode];
   jobs.push(job(CI_FRONTEND_JOBS[0], frontend[0]));
-  jobs.push(job(CI_FRONTEND_JOBS[1], frontend[1]));
+  jobs.push(job(CI_FRONTEND_JOBS[1], frontend[1], classification.frontend_canvas_required === 'true' ? [
+    step('Build optimized WASM for frontend Canvas gates', 'success'),
+    step('Run frontend Canvas gates', 'success'),
+  ] : []));
   return jobs;
 }
 
@@ -460,17 +464,53 @@ test('invalid classifier output and API collection failure both close to full', 
   ));
 });
 
+test('frontend Canvas steps must actually complete even when their package job is green', () => {
+  const files = [{ filename: 'rhwp-studio/src/core/font-substitution.ts', status: 'modified' }];
+  const input = policyInput({ files, classification: classificationFor(files) });
+  const policy = determinePolicy(input);
+  assert.equal(policy.classification.frontend_canvas_required, 'true');
+  assert.equal(policy.classification.render_required, 'false');
+  const audit = workflows => auditPolicyRuns({ ...input, policy, currentHeadSha: HEAD_SHA, workflows });
+  assert.equal(audit(workflowEvidence(policy)).conclusion, 'success');
+  for (const name of ['Build optimized WASM for frontend Canvas gates', 'Run frontend Canvas gates']) {
+    for (const mutation of ['missing', 'duplicate', 'skipped', 'failure', 'pending']) {
+      const workflows = workflowEvidence(policy);
+      const frontend = workflows.CI.jobs.find(j => j.name === CI_FRONTEND_JOBS[1]);
+      const selected = frontend.steps.find(s => s.name === name);
+      if (mutation === 'missing') frontend.steps = frontend.steps.filter(s => s !== selected);
+      else if (mutation === 'duplicate') frontend.steps.push({ ...selected });
+      else if (mutation === 'pending') Object.assign(selected, { status: 'in_progress', conclusion: '' });
+      else selected.conclusion = mutation;
+      const result = audit(workflows);
+      assert.equal(result.conclusion, mutation === 'pending' ? 'pending' : 'failure', `${name}: ${mutation}`);
+      assert.match(result.reason, /frontend-canvas-step-not-success|pending-step/);
+    }
+  }
+});
+
+test('missing or inconsistent Canvas classification fails closed', () => {
+  for (const value of [undefined, 'unknown', 'true']) {
+    const classification = { ...classificationFor([{ filename: 'rhwp-studio/tests/a.test.ts' }]),
+      frontend_canvas_required: value };
+    const policy = determinePolicy(policyInput({ classification }));
+    assert.equal(policy.classification.classification_status, 'full');
+    assert.equal(policy.classification.render_required, 'true');
+    assert.equal(policy.classification.frontend_canvas_required, 'true');
+  }
+});
+
 test('compact status description round-trips workflow and impact axes', () => {
   const policy = determinePolicy(policyInput());
   assert.ok(policy.status_description.length <= 140);
   assert.deepEqual(parseStatusDescription(policy.status_description), {
-    v: '6',
-    cv: '7',
+    v: '9',
+    cv: '9',
     mode: 'selective',
     rfp: '0',
     wf: '111',
     rust: '0',
     fe: 'unit',
+    fc: '0',
     render: '0',
     skia: '0',
     ql: 'js',
@@ -957,6 +997,30 @@ test('trusted review reuse fails closed on missing, pending, or mismatched candi
   }).trusted_review_fast_pass, 'false');
 });
 
+test('#9197: trusted policy can read a complete evidence commit over 300 files', () => {
+  const codeSha = 'c'.repeat(40);
+  const evidenceSha = 'd'.repeat(40);
+  const tailSha = 'e'.repeat(40);
+  const baseSha = 'f'.repeat(40);
+  const code = { sha: codeSha, parents: [baseSha], files: [{ filename: 'src/wasm_api.rs' }] };
+  const evidence = {
+    sha: evidenceSha,
+    parents: [codeSha],
+    files: Array.from({ length: 315 }, (_, index) => ({ filename: `mydocs/pr/assets/${index}.png` })),
+  };
+  const tail = { sha: tailSha, parents: [evidenceSha], files: [{ filename: 'mydocs/orders/20261119.md' }] };
+  const valid = selectReviewOnlyCandidate([code, evidence, tail], baseSha);
+  assert.equal(valid.eligible, true);
+  assert.equal(valid.candidateSha, codeSha);
+  assert.equal(valid.trailingCount, 2);
+
+  const capped = { ...evidence, files: Array.from({ length: 3000 },
+    (_, index) => ({ filename: `mydocs/pr/assets/${index}.png` })) };
+  assert.equal(selectReviewOnlyCandidate([code, capped, tail], baseSha).eligible, false);
+  const duplicate = { ...evidence, files: [...evidence.files, evidence.files[0]] };
+  assert.equal(selectReviewOnlyCandidate([code, duplicate, tail], baseSha).eligible, false);
+});
+
 test('review candidate lineage accepts only single-parent review tails and verified base bridges', () => {
   const candidateSha = 'c'.repeat(40);
   const reviewSha = 'd'.repeat(40);
@@ -1104,7 +1168,7 @@ test('CLI writes policy and aggregate audit outputs', (t) => {
   assert.equal(result.audit.conclusion, 'success');
   assert.match(outputs, /^codeql_run_expected=true$/m);
   assert.match(outputs, /^audit_conclusion=success$/m);
-  assert.equal(JSON.parse(fs.readFileSync(resultPath, 'utf8')).policy.policy_version, '6');
+  assert.equal(JSON.parse(fs.readFileSync(resultPath, 'utf8')).policy.policy_version, '9');
 });
 
 test('#7069 completed workflow with nonterminal lint is pending until evidence converges', () => {
@@ -1150,3 +1214,38 @@ test('#7069 collection identity failures and exhausted snapshots cannot pass', (
     assert.equal(auditPolicyRuns({ ...input, policy, currentHeadSha: HEAD_SHA, workflows }).conclusion, expected);
   }
 });
+
+
+test('full CodeQL coverage includes Actions in the compact policy contract', () => {
+  const input = policyInput({ files: [{ filename: '.github/workflows/codeql.yml', status: 'modified' }] });
+  const policy = determinePolicy(input);
+  assert.equal(policy.classification.codeql_languages, 'javascript-typescript,python,rust,actions');
+  assert.equal(parseStatusDescription(policy.status_description).ql, 'js,py,rs,ac');
+  assert.ok(policy.status_description.length <= 140);
+});
+
+test('CodeQL audit rejects a legacy three-language matrix without Actions', () => {
+  const input = policyInput({ files: [{ filename: '.github/workflows/codeql.yml', status: 'modified' }] });
+  const policy = determinePolicy(input);
+  const workflows = workflowEvidence(policy);
+  workflows.CodeQL.jobs = workflows.CodeQL.jobs.filter((entry) => entry.name !== 'Analyze (actions)');
+  const audit = auditPolicyRuns({ ...input, policy, currentHeadSha: HEAD_SHA, workflows });
+  assert.equal(audit.conclusion, 'failure');
+  assert.match(audit.reason, /missing-job:Analyze \(actions\)/);
+});
+
+for (const conclusion of ['failure', 'skipped']) {
+  test(`CodeQL audit rejects ${conclusion} of selected Actions analysis`, () => {
+    const input = policyInput({ files: [{ filename: '.github/workflows/codeql.yml', status: 'modified' }] });
+    const policy = determinePolicy(input);
+    const workflows = workflowEvidence(policy);
+    workflows.CodeQL.jobs = workflows.CodeQL.jobs.filter((entry) => entry.name !== 'Analyze (actions)');
+    workflows.CodeQL.jobs.push(job('Analyze (actions)', 'success', [
+      step('Skip unselected language', 'skipped'),
+      step('Perform CodeQL Analysis', conclusion),
+    ]));
+    const audit = auditPolicyRuns({ ...input, policy, currentHeadSha: HEAD_SHA, workflows });
+    assert.equal(audit.conclusion, 'failure');
+    assert.match(audit.reason, /Analyze \(actions\).*step-not-success:Perform CodeQL Analysis/);
+  });
+}

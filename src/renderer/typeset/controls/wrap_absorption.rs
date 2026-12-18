@@ -1,6 +1,6 @@
 //! 표 옆에 흡수할 문단/접두 줄과 저장 좌표 끝점의 읽기 전용 계산.
 //! 포맷·예산 판정·밴드 종료·쪽 전환은 호출자가 기존 순서대로 수행한다.
-use super::wrap_match::WrapBand;
+use super::wrap_match::{stored_rows_flank_anchor_table, WrapBand};
 use crate::model::paragraph::Paragraph;
 use crate::renderer::hwpunit_to_px;
 use crate::renderer::pagination::WrapAroundPara;
@@ -12,13 +12,15 @@ pub(in crate::renderer::typeset) struct WrapAbsorption {
     pub paragraph: WrapAroundPara,
 }
 
-/// 매칭된 표 anchor의 전체 문단 흡수 후보. 빈 문단은 저장 끝점으로 밴드를 늘리지 않는다.
+/// 매칭된 표 anchor의 전체 문단 흡수 후보. 빈 문단도 표 옆 차선에서 자기 저장 줄을
+/// 차지하므로 같은 저장 끝점으로 밴드를 늘린다.
 pub(in crate::renderer::typeset) fn whole_paragraph(
     para: &Paragraph,
     paragraphs: &[Paragraph],
     para_idx: usize,
     is_empty_para: bool,
     band: WrapBand,
+    preserve_stored_rows: bool,
     dpi: f64,
 ) -> Option<WrapAbsorption> {
     let last_seg_match = para
@@ -27,27 +29,17 @@ pub(in crate::renderer::typeset) fn whole_paragraph(
         .map(|s| s.column_start == band.cs && s.segment_width as i32 == band.sw)
         .unwrap_or(false);
     if last_seg_match || is_empty_para {
-        let source_offset_to_text_bottom = (!is_empty_para)
-            .then(|| {
-                let anchor_top = paragraphs
-                    .get(band.anchor_para)?
-                    .line_segs
-                    .iter()
-                    .find(|seg| !is_synthetic_line_seg(seg))?
-                    .vertical_pos;
-                let text_bottom = para
-                    .line_segs
-                    .iter()
-                    .filter(|seg| !is_synthetic_line_seg(seg))
-                    .map(|seg| {
-                        seg.vertical_pos
-                            .saturating_add(seg.line_height)
-                            .saturating_add(seg.line_spacing)
-                    })
-                    .max()?;
-                (text_bottom > anchor_top).then(|| hwpunit_to_px(text_bottom - anchor_top, dpi))
-            })
-            .flatten();
+        let source_offset_to_text_bottom = source_offset_to_bottom(paragraphs, para, band, dpi);
+        let end_line = if preserve_stored_rows
+            && !is_empty_para
+            && para.controls.is_empty()
+            && !para.cell_format_vpos_dirty
+            && stored_rows_flank_anchor_table(para, paragraphs, band)
+        {
+            para.line_segs.len()
+        } else {
+            usize::MAX
+        };
         return Some(WrapAbsorption {
             source_offset_px: source_offset_to_text_bottom,
             paragraph: WrapAroundPara {
@@ -55,7 +47,7 @@ pub(in crate::renderer::typeset) fn whole_paragraph(
                 table_para_index: band.anchor_para,
                 has_text: !is_empty_para,
                 start_line: 0,
-                end_line: usize::MAX,
+                end_line,
             },
         });
     }
@@ -100,4 +92,30 @@ pub(in crate::renderer::typeset) fn prefix(
             end_line: wrap_prefix_len,
         },
     }
+}
+
+/// 흡수 문단의 원본 저장 줄 끝을 표 host 원점에서 잰 거리(px). 빈 문단도 차선의 줄을 차지한다.
+fn source_offset_to_bottom(
+    paragraphs: &[Paragraph],
+    para: &Paragraph,
+    band: WrapBand,
+    dpi: f64,
+) -> Option<f64> {
+    let anchor_top = paragraphs
+        .get(band.anchor_para)?
+        .line_segs
+        .iter()
+        .find(|seg| !is_synthetic_line_seg(seg))?
+        .vertical_pos;
+    let text_bottom = para
+        .line_segs
+        .iter()
+        .filter(|seg| !is_synthetic_line_seg(seg))
+        .map(|seg| {
+            seg.vertical_pos
+                .saturating_add(seg.line_height)
+                .saturating_add(seg.line_spacing)
+        })
+        .max()?;
+    (text_bottom > anchor_top).then(|| hwpunit_to_px(text_bottom - anchor_top, dpi))
 }

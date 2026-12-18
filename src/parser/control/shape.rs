@@ -42,37 +42,50 @@ pub(crate) fn parse_gso_control(ctrl_data: &[u8], child_records: &[Record]) -> C
     // 자신의 레코드만 처리하고, 중첩 컨트롤의 하위 레코드는 무시
     let base_level = child_records.first().map(|r| r.level).unwrap_or(0);
     let mut shape_component_parsed = false;
+    // 자기 SHAPE_COMPONENT는 가장 얕은 것이다. 캡션 글에 든 캡션 달린 그림의 것은 더 깊다.
+    let own_sc_level = child_records
+        .iter()
+        .filter(|r| {
+            r.tag_id == tags::HWPTAG_SHAPE_COMPONENT
+                || r.tag_id == tags::HWPTAG_SHAPE_COMPONENT_CONTAINER
+        })
+        .map(|r| r.level)
+        .min();
 
     // 그룹 컨테이너 사전 감지
     let has_container_tag = child_records
         .iter()
         .any(|r| r.tag_id == tags::HWPTAG_SHAPE_COMPONENT_CONTAINER);
-    let has_child_sc = if let Some((sc_idx, sc_rec)) = child_records
-        .iter()
-        .enumerate()
-        .find(|(_, r)| r.tag_id == tags::HWPTAG_SHAPE_COMPONENT)
-    {
-        let sc_level = sc_rec.level;
-        child_records[sc_idx + 1..]
-            .iter()
-            .any(|r| r.tag_id == tags::HWPTAG_SHAPE_COMPONENT && r.level == sc_level + 1)
-    } else {
-        false
-    };
+    let has_child_sc =
+        if let Some((sc_idx, sc_rec)) = child_records.iter().enumerate().find(|(_, r)| {
+            r.tag_id == tags::HWPTAG_SHAPE_COMPONENT && Some(r.level) == own_sc_level
+        }) {
+            let sc_level = sc_rec.level;
+            child_records[sc_idx + 1..]
+                .iter()
+                .any(|r| r.tag_id == tags::HWPTAG_SHAPE_COMPONENT && r.level == sc_level + 1)
+        } else {
+            false
+        };
     if has_container_tag {
         is_container = true;
     } else if has_child_sc {
         is_container = true;
     }
-    // SHAPE_COMPONENT 인덱스 찾기 (캡션/텍스트박스 LIST_HEADER 구분에 필요)
+    // SHAPE_COMPONENT 인덱스 찾기 (캡션/텍스트박스 LIST_HEADER 구분에 필요).
+    // 자기 레벨(가장 얕은)의 것만 본다. 캡션 글에 캡션 달린 그림이 들면 그 그림의 SHAPE_COMPONENT가
+    // 먼저 나와, 그것을 잡으면 캡션이 그 앞에서 잘리고 안쪽 그림이 사각형 글상자가 된다.
     let shape_comp_idx = child_records.iter().position(|r| {
-        r.tag_id == tags::HWPTAG_SHAPE_COMPONENT
-            || r.tag_id == tags::HWPTAG_SHAPE_COMPONENT_CONTAINER
+        (r.tag_id == tags::HWPTAG_SHAPE_COMPONENT
+            || r.tag_id == tags::HWPTAG_SHAPE_COMPONENT_CONTAINER)
+            && Some(r.level) == own_sc_level
     });
 
     for record in child_records {
         match record.tag_id {
-            tags::HWPTAG_SHAPE_COMPONENT if !shape_component_parsed => {
+            tags::HWPTAG_SHAPE_COMPONENT
+                if !shape_component_parsed && Some(record.level) == own_sc_level =>
+            {
                 shape_component_parsed = true;
                 let parsed = parse_shape_component_full(&record.data);
                 drawing.shape_attr = parsed.attr;
@@ -85,7 +98,9 @@ pub(crate) fn parse_gso_control(ctrl_data: &[u8], child_records: &[Record]) -> C
                 drawing.inst_id = parsed.inst_id;
                 drawing.shadow_alpha = parsed.shadow_alpha;
             }
-            tags::HWPTAG_SHAPE_COMPONENT_CONTAINER if !shape_component_parsed => {
+            tags::HWPTAG_SHAPE_COMPONENT_CONTAINER
+                if !shape_component_parsed && Some(record.level) == own_sc_level =>
+            {
                 shape_component_parsed = true;
                 is_container = true;
                 let parsed = parse_shape_component_full(&record.data);
@@ -189,6 +204,9 @@ pub(crate) fn parse_gso_control(ctrl_data: &[u8], child_records: &[Record]) -> C
             text_box.margin_right = lr.read_i16().unwrap_or(0);
             text_box.margin_top = lr.read_i16().unwrap_or(0);
             text_box.margin_bottom = lr.read_i16().unwrap_or(0);
+            // The HWP LIST_HEADER physically stores all four margins. Zero is
+            // explicit too; dropping its presence changes HWPX text layout.
+            text_box.text_margin_explicit = lh_data.len() >= 16;
             text_box.max_width = lr.read_u32().unwrap_or(0);
             // 나머지 바이트 보존 (라운드트립용)
             if lr.remaining() > 0 {
@@ -241,49 +259,49 @@ pub(crate) fn parse_gso_control(ctrl_data: &[u8], child_records: &[Record]) -> C
     }
 
     // 일반 도형
-    match shape_tag_id {
+    let mut shape = match shape_tag_id {
         Some(tags::HWPTAG_SHAPE_COMPONENT_LINE) => {
             let mut line = LineShape::default();
             line.common = common;
             let is_connector = drawing.shape_attr.ctrl_id == tags::SHAPE_CONNECTOR_ID;
             line.drawing = drawing;
             parse_line_shape_data(shape_tag_data, &mut line, is_connector);
-            Control::Shape(Box::new(ShapeObject::Line(line)))
+            ShapeObject::Line(line)
         }
         Some(tags::HWPTAG_SHAPE_COMPONENT_RECTANGLE) => {
             let mut rect = RectangleShape::default();
             rect.common = common;
             rect.drawing = drawing;
             parse_rect_shape_data(shape_tag_data, &mut rect);
-            Control::Shape(Box::new(ShapeObject::Rectangle(rect)))
+            ShapeObject::Rectangle(rect)
         }
         Some(tags::HWPTAG_SHAPE_COMPONENT_ELLIPSE) => {
             let mut ellipse = EllipseShape::default();
             ellipse.common = common;
             ellipse.drawing = drawing;
             parse_ellipse_shape_data(shape_tag_data, &mut ellipse);
-            Control::Shape(Box::new(ShapeObject::Ellipse(ellipse)))
+            ShapeObject::Ellipse(ellipse)
         }
         Some(tags::HWPTAG_SHAPE_COMPONENT_ARC) => {
             let mut arc = ArcShape::default();
             arc.common = common;
             arc.drawing = drawing;
             parse_arc_shape_data(shape_tag_data, &mut arc);
-            Control::Shape(Box::new(ShapeObject::Arc(arc)))
+            ShapeObject::Arc(arc)
         }
         Some(tags::HWPTAG_SHAPE_COMPONENT_POLYGON) => {
             let mut poly = PolygonShape::default();
             poly.common = common;
             poly.drawing = drawing;
             parse_polygon_shape_data(shape_tag_data, &mut poly);
-            Control::Shape(Box::new(ShapeObject::Polygon(poly)))
+            ShapeObject::Polygon(poly)
         }
         Some(tags::HWPTAG_SHAPE_COMPONENT_CURVE) => {
             let mut curve = CurveShape::default();
             curve.common = common;
             curve.drawing = drawing;
             parse_curve_shape_data(shape_tag_data, &mut curve);
-            Control::Shape(Box::new(ShapeObject::Curve(curve)))
+            ShapeObject::Curve(curve)
         }
         _ => {
             // 알 수 없는 도형 → 사각형으로 대체
@@ -291,9 +309,20 @@ pub(crate) fn parse_gso_control(ctrl_data: &[u8], child_records: &[Record]) -> C
             let mut rect = RectangleShape::default();
             rect.common = common;
             rect.drawing = drawing;
-            Control::Shape(Box::new(ShapeObject::Rectangle(rect)))
+            ShapeObject::Rectangle(rect)
         }
+    };
+    if let Some(shadow_extent) = crate::model::shape::shadow::hwp_margin_extents(&shape) {
+        let logical = super::super::shadow_margin_scope::logical_margin(ctrl_data, &shape);
+        let common = shape.common_mut();
+        common.hwp_shadow_margin = Some(crate::model::shape::StoredHwpShapeMargin {
+            physical: common.margin,
+            logical,
+            shadow_extent,
+        });
+        common.margin = logical;
     }
+    Control::Shape(Box::new(shape))
 }
 
 // ============================================================
@@ -327,7 +356,16 @@ pub(crate) fn parse_ole_shape(
     let _property = r.read_u32().unwrap_or(0);
     ole.extent_x = r.read_i32().unwrap_or(0);
     ole.extent_y = r.read_i32().unwrap_or(0);
-    ole.bin_data_id = r.read_u32().unwrap_or(0);
+    if tag_data.len() == 26 {
+        // HWP5의 26바이트 OLE 레코드는 4바이트 속성 뒤에 extent와
+        // 2바이트 BinData ID, 테두리 색·폭·선 속성을 저장한다.
+        ole.bin_data_id = u32::from(r.read_u16().unwrap_or(0));
+        ole.drawing.border_line.color = r.read_u32().unwrap_or(0);
+        ole.drawing.border_line.width = r.read_i32().unwrap_or(0);
+        ole.drawing.border_line.attr = r.read_u32().unwrap_or(0);
+    } else {
+        ole.bin_data_id = r.read_u32().unwrap_or(0);
+    }
     // 뒤에 flags/aspect 필드가 있을 수 있으나 스펙 불확실 — 기본값 유지
     ole.flags = 0;
     ole.drawing_aspect = OleDrawingAspect::Content;
@@ -353,21 +391,19 @@ pub(crate) fn parse_common_obj_attr(ctrl_data: &[u8]) -> CommonObjAttr {
     // 안 잠긴 표보다 정확히 `2^30` 만큼 크다(같은 문서 안 표 열둘로 대조). 여태 HWPX 경로에서만
     // 읽고 HWP5 는 늘 `false` 여서, 잠긴 개체가 저장·변환에서 풀려 나갔다.
     common.locked = attr & (1 << 30) != 0;
-    common.hwp5_gen_shape_attr_bit26 = attr & (1 << 26) != 0;
     common.hwp5_gen_shape_attr_bit28 = attr & (1 << 28) != 0;
     // [#5864] 개체 번호 범주(캡션 번호·상호참조 계열) — attr bits 26-28 의 3비트
     // 열거다. 07276 실측: 표 155/155(0=NONE 23·2=TABLE 126·1=PICTURE 6), 수식
     // 8/8(=3), gso 분포도 한글 2024 SaveAs HWPX 의 numberingType 과 정합
     // (PICTURE 28·TABLE 1 정확 일치). 종전엔 안 읽어 h2x 산출이 전량 NONE 이
     // 됐고, 한글이 상호참조 순번을 전부 1 로 재계산했다(07276 상호참조 153중
-    // 101 오염). bit26/28 개별 보존 플래그(hwp5_gen_shape_attr_bit26/28)는
-    // attr verbatim 왕복용으로 그대로 둔다.
-    common.numbering_type = match (attr >> 26) & 0x7 {
-        1 => crate::model::shape::ObjectNumberingType::Picture,
-        2 => crate::model::shape::ObjectNumberingType::Table,
-        3 => crate::model::shape::ObjectNumberingType::Equation,
-        _ => crate::model::shape::ObjectNumberingType::None,
-    };
+    // 101 오염).
+    // [#8294] 범주는 bit 26-27 의 2비트다. bit 28 은 범주와 별개로 켜진다 — 한글 2024
+    // `NumberingType` 은 원본 6·5·7 을 표·그림·수식(2·1·3)으로, 4 를 없음(0)으로 읽는다
+    // (한글문서파일형식 표 166 · exam_math_no 수식·그림·표 전수). 3비트로 읽으면 표 1437·
+    // 그림 435·수식 375(samples)가 범주를 잃어 캡션 번호가 모두 1이 된다.
+    // [#8335] bit 26 은 이 범주의 아래 비트다 — 저장기도 범주에서 다시 만든다.
+    common.numbering_type = crate::model::shape::ObjectNumberingType::from_hwp5_attr(attr);
     common.vert_rel_to = match (attr >> 3) & 0x03 {
         1 => VertRelTo::Page,
         2 => VertRelTo::Para,
@@ -618,15 +654,15 @@ fn parse_shape_component_full(data: &[u8]) -> ShapeComponentParsed {
         (0, 0, 0, 0)
     };
 
-    // 인스턴스 ID (4바이트) + 예약 (1바이트) + 그림자 투명도 (1바이트) = 6바이트
+    // 인스턴스 ID (4바이트) + 선 투명도 (1바이트) + 그림자 투명도 (1바이트) = 6바이트
     let inst_id = if r.remaining() >= 4 {
         r.read_u32().unwrap_or(0)
     } else {
         0
     };
     if r.remaining() >= 1 {
-        let _ = r.read_u8();
-    } // 예약 (skip)
+        border.alpha = r.read_u8().unwrap_or(0);
+    }
     let shadow_alpha = if r.remaining() >= 1 {
         r.read_u8().unwrap_or(0)
     } else {
@@ -729,6 +765,11 @@ fn parse_container_children(child_records: &[Record], depth: u32) -> Vec<ShapeOb
             text_box: None,
             caption: None,
         };
+        // [#8225] 자식 SHAPE_COMPONENT 바로 아래의 CTRL_DATA (개체 설명 등). 저장 때 같은 자리에 되쓴다
+        child_drawing.shape_attr.ctrl_data = child_slice[1..]
+            .iter()
+            .find(|r| r.level == child_slice[0].level + 1 && r.tag_id == tags::HWPTAG_CTRL_DATA)
+            .map(|r| r.data.clone());
         // tb_attr: SHAPE_COMPONENT 인라인 텍스트 속성 (미구현, 항상 None)
         let tb_attr: Option<(i16, i16, i16, i16, u32, u32)> = None;
 
@@ -793,6 +834,7 @@ fn parse_container_children(child_records: &[Record], depth: u32) -> Vec<ShapeOb
                     text_box.margin_right = lr.read_i16().unwrap_or(0);
                     text_box.margin_top = lr.read_i16().unwrap_or(0);
                     text_box.margin_bottom = lr.read_i16().unwrap_or(0);
+                    text_box.text_margin_explicit = lh_data.len() >= 16;
                     text_box.max_width = lr.read_u32().unwrap_or(0);
                     if lr.remaining() > 0 {
                         text_box.raw_list_header_extra =
@@ -918,6 +960,7 @@ fn parse_picture(common: CommonObjAttr, shape_attr: ShapeComponentAttr, data: &[
         width: pic.border_width,
         attr: border_attr_raw,
         outline_style: 0,
+        alpha: 0,
     };
 
     // 꼭짓점 좌표 (4개씩)
@@ -942,9 +985,10 @@ fn parse_picture(common: CommonObjAttr, shape_attr: ShapeComponentAttr, data: &[
         bottom: r.read_i16().unwrap_or(0),
     };
 
-    // 이미지 속성
-    pic.image_attr.brightness = r.read_i8().unwrap_or(0);
+    // HWP5 실저장 순서는 명암→밝기다. 의미 IR/HWPX는 밝기→명암으로 읽는다.
+    // 한컴2024의 편람 그림354 HWP→HWPX는 bright=8, contrast=0이다(#7751).
     pic.image_attr.contrast = r.read_i8().unwrap_or(0);
+    pic.image_attr.brightness = r.read_i8().unwrap_or(0);
     let effect = r.read_u8().unwrap_or(0);
     pic.image_attr.effect = match effect {
         1 => ImageEffect::GrayScale,
@@ -968,21 +1012,28 @@ fn parse_picture(common: CommonObjAttr, shape_attr: ShapeComponentAttr, data: &[
                 pic.raw_picture_extra[4],
             ]);
         }
-        if pic.raw_picture_extra.len() >= 18 {
-            if let Some(&alpha) = pic.raw_picture_extra.last() {
-                pic.image_attr.transparency =
-                    crate::model::image::alpha_byte_to_transparency_percent(alpha);
-            }
+        pic.effects.soft_edge_radius =
+            crate::model::image::picture_soft_edge_radius(&pic.raw_picture_extra);
+        // 꼬리 중간의 그림 효과 정보 뒤에 원본 크기와 투명도가 온다.
+        let layout = crate::model::image::picture_extra_layout(&pic.raw_picture_extra);
+        if let Some(&alpha) = layout
+            .alpha_offset
+            .and_then(|i| pic.raw_picture_extra.get(i))
+        {
+            pic.image_attr.transparency =
+                crate::model::image::alpha_byte_to_transparency_percent(alpha);
         }
-        // [#1929] extra 꼬리의 원본 이미지 크기(offset 9..17: w4+h4)를 img_dim 으로
+        // [#1929] extra 꼬리의 원본 이미지 크기(w4+h4)를 img_dim 으로
         // 적재 — HWPX `hp:imgDim` 대응 필드. 종전에는 HWP5 파스가 이를 읽지 않아
         // HWPX→HWP5 왕복에서 imgDim 이 (0,0) 으로 소실됐다 (직렬화기 non-raw
         // 경로가 기록해도 재파스가 버림).
-        if pic.raw_picture_extra.len() >= 17 {
-            let e = &pic.raw_picture_extra;
+        if let Some(e) = layout
+            .dim_offset
+            .and_then(|i| pic.raw_picture_extra.get(i..i + 8))
+        {
             pic.img_dim = (
-                u32::from_le_bytes([e[9], e[10], e[11], e[12]]),
-                u32::from_le_bytes([e[13], e[14], e[15], e[16]]),
+                u32::from_le_bytes([e[0], e[1], e[2], e[3]]),
+                u32::from_le_bytes([e[4], e[5], e[6], e[7]]),
             );
         }
     }

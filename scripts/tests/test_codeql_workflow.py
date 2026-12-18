@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -92,6 +93,28 @@ class CodeQLWorkflowTests(unittest.TestCase):
             "security-check-not-green:CodeQL:failure",
         )
 
+    def test_legacy_three_language_candidate_is_not_reused(self) -> None:
+        outputs = self._run_preflight("success", include_actions=False)
+        self.assertEqual(outputs["fast_pass"], "false")
+        self.assertEqual(outputs["reason"], "no-green-codeql-candidate")
+
+    def test_full_selection_covers_actions_on_old_trusted_base(self) -> None:
+        outputs = self._run_language_finalizer(
+            outcome="success",
+            languages="javascript-typescript,python,rust",
+            status="full",
+            reason="fail-closed:workflow-contract",
+        )
+        self.assertEqual(outputs["codeql_languages"], "javascript-typescript,python,rust,actions")
+        self.assertEqual(outputs["classification_status"], "full")
+
+    def test_actions_language_selection_remains_selective(self) -> None:
+        outputs = self._run_language_finalizer(
+            outcome="success", languages="actions", status="classified", reason="classified:actions",
+        )
+        self.assertEqual(outputs["codeql_languages"], "actions")
+        self.assertEqual(outputs["classification_status"], "classified")
+
     def test_green_analyze_jobs_and_early_security_check_remain_reusable(self) -> None:
         outputs = self._run_preflight("success")
         self.assertEqual(outputs["fast_pass"], "true")
@@ -136,7 +159,7 @@ class CodeQLWorkflowTests(unittest.TestCase):
         self.assertIn("permissions:\n      actions: read", preflight)
         self.assertIn(
             "codeql_languages: ${{ steps.languages.outputs.codeql_languages "
-            "|| 'javascript-typescript,python,rust' }}",
+            "|| 'javascript-typescript,python,rust,actions' }}",
             workflow,
         )
         self.assertIn(
@@ -161,21 +184,38 @@ class CodeQLWorkflowTests(unittest.TestCase):
             "javascript-typescript,rust",
             "python,rust",
             "javascript-typescript,python,rust",
+            "actions",
+            "javascript-typescript,actions",
+            "python,actions",
+            "rust,actions",
+            "javascript-typescript,python,actions",
+            "javascript-typescript,rust,actions",
+            "python,rust,actions",
+            "javascript-typescript,python,rust,actions",
         ):
             self.assertIn(f"'{selection}')", workflow)
 
     def test_analysis_steps_follow_selection_while_check_names_stay_stable(self) -> None:
         analyze = job_body(self.workflow, "analyze")
+        # CodeQL은 init과 analyze 사이에 같은 버전의 설정을 공유한다.
+        pins = re.findall(r"github/codeql-action/(?:init|analyze)@([0-9a-f]{40})", analyze)
+        self.assertGreaterEqual(len(pins), 2)
+        self.assertEqual(len(set(pins)), 1, "CodeQL 단계의 버전 불일치")
+        dependabot = (REPO_ROOT / ".github/dependabot.yml").read_text(encoding="utf-8")
+        actions_config = dependabot.split('package-ecosystem: "github-actions"', 1)[1].split(
+            "  - package-ecosystem:", 1
+        )[0]
+        self.assertIn('"github/codeql-action/*"', actions_config)
         selected = (
             "contains(format(',{0},', env.SELECTED_LANGUAGES), "
             "format(',{0},', matrix.language))"
         )
         self.assertIn(
             "SELECTED_LANGUAGES: ${{ needs.preflight.outputs.codeql_languages "
-            "|| 'javascript-typescript,python,rust' }}",
+            "|| 'javascript-typescript,python,rust,actions' }}",
             analyze,
         )
-        self.assertIn("language: [javascript-typescript, python, rust]", analyze)
+        self.assertIn("language: [javascript-typescript, python, rust, actions]", analyze)
         self.assertIn("name: Analyze (${{ matrix.language }})", analyze)
         self.assertIn("name: Skip unselected language", analyze)
         self.assertIn(f"if: ${{{{ !{selected} }}}}", analyze)
@@ -250,14 +290,34 @@ class CodeQLWorkflowTests(unittest.TestCase):
         ):
             self.assertEqual(
                 outputs["codeql_languages"],
-                "javascript-typescript,python,rust",
+                "javascript-typescript,python,rust,actions",
             )
             self.assertEqual(outputs["classification_status"], "full")
             self.assertEqual(outputs["reason"], reason)
 
+    def test_all_canonical_selections_and_invalid_axes(self) -> None:
+        from itertools import combinations
+        languages = ("javascript-typescript", "python", "rust", "actions")
+        for count in range(5):
+            for subset in combinations(languages, count):
+                selection = ",".join(subset) or "none"
+                with self.subTest(selection=selection):
+                    outputs = self._run_language_finalizer(
+                        outcome="success", languages=selection, status="classified", reason="classified:test",
+                    )
+                    self.assertEqual(outputs["codeql_languages"], selection)
+                    self.assertEqual(outputs["classification_status"], "classified")
+        for invalid in ("actions,rust", "actions,actions", "actions,ruby", "", "javascript-typescript,actions,rust"):
+            with self.subTest(invalid=invalid):
+                outputs = self._run_language_finalizer(
+                    outcome="success", languages=invalid, status="classified", reason="classified:test",
+                )
+                self.assertEqual(outputs["codeql_languages"], ",".join(languages))
+                self.assertEqual(outputs["classification_status"], "full")
+
     def test_rust_lane_uses_explicit_none_build_mode_without_manual_prebuild(self) -> None:
         analyze = job_body(self.workflow, "analyze")
-        self.assertIn("language: [javascript-typescript, python, rust]", analyze)
+        self.assertIn("language: [javascript-typescript, python, rust, actions]", analyze)
         self.assertIn("languages: ${{ matrix.language }}", analyze)
         self.assertIn("security-events: write", analyze)
         self.assertIn("contents: read", analyze)
@@ -274,10 +334,160 @@ class CodeQLWorkflowTests(unittest.TestCase):
         self.assertIn("languages: rust", rust_full_init)
         self.assertIn("build-mode: none", rust_full_init)
         self.assertNotIn("config-file:", rust_full_init)
-        self.assertNotIn("actions/cache/", analyze)
+        self.assertEqual(analyze.count("uses: actions/cache/"), 2)
+        self.assertNotIn("uses: actions/cache@", analyze)
         self.assertNotIn("cargo build", analyze)
         self.assertNotIn("rust-blocking-results", analyze)
         self.assertNotIn("actions/upload-artifact", analyze)
+
+    def _rust_cache_step(self, name: str) -> str:
+        return job_body(self.workflow, "analyze").split(
+            f"      - name: {name}\n", 1
+        )[1].split("\n      - name:", 1)[0]
+
+    def _run_rust_cache_identity(self, root: Path, **overrides: str) -> tuple[int, str]:
+        workspace = root / "workspace"
+        tools = root / "codeql/rust/tools"
+        commands = root / "bin"
+        for directory in (workspace, tools, commands, root / "temp"):
+            directory.mkdir(parents=True, exist_ok=True)
+        extractor = tools / "extractor"
+        if not extractor.exists():
+            extractor.write_bytes(b"fixed extractor compiler")
+        for command, variable in (
+            ("git", "FAKE_HEAD"), ("rustc", "FAKE_COMPILER"), ("rustup", "FAKE_TOOLCHAIN")
+        ):
+            executable = commands / command
+            executable.write_text(
+                f"#!{sys.executable}\nimport os\nprint(os.environ[{variable!r}])\n",
+                encoding="utf-8",
+            )
+            executable.chmod(0o755)
+        output = root / "output"
+        output.write_text("", encoding="utf-8")
+        environment = {
+            key: value for key, value in os.environ.items()
+            if not key.startswith("CODEQL_EXTRACTOR_RUST_")
+        }
+        environment.update({
+            "PATH": str(commands) + os.pathsep + os.environ["PATH"],
+            "GITHUB_EVENT_NAME": "pull_request",
+            "GITHUB_REF": "refs/pull/12/merge",
+            "GITHUB_WORKSPACE": str(workspace),
+            "RUNNER_TEMP": str(root / "temp"),
+            "RUNNER_OS": "Linux",
+            "RUNNER_ARCH": "X64",
+            "GITHUB_OUTPUT": str(output),
+            "CACHE_PR": "12",
+            "CACHE_REPOSITORY": "123",
+            "SOURCE_SHA": "a" * 40,
+            "FAKE_HEAD": "a" * 40,
+            "CODEQL_PATH": str(root / "codeql/codeql"),
+            "CODEQL_VERSION": "2.27.3",
+            "FAKE_COMPILER": "rustc fixture\nhost: fixture-linux",
+            "FAKE_TOOLCHAIN": "stable-fixture-linux",
+            "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR":
+                str(root / "temp/codeql-rust-cargo-target"),
+        })
+        environment.update(overrides)
+        step = self._rust_cache_step("Identify Rust extractor Cargo cache")
+        script = step.split("          python3 - <<'PY'\n", 1)[1].split(
+            "\n          PY", 1
+        )[0]
+        script = "\n".join(line.removeprefix("          ") for line in script.splitlines())
+        result = subprocess.run(
+            [sys.executable, "-c", script], cwd=workspace, env=environment,
+            capture_output=True, text=True, check=False,
+        )
+        return result.returncode, output.read_text(encoding="utf-8").strip()
+
+    def test_rust_cache_identity_is_stable_and_invalidates_every_input(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            status, baseline = self._run_rust_cache_identity(root)
+            self.assertEqual(status, 0)
+            self.assertRegex(baseline, r"^key=codeql-rust-cargo-v1-[0-9a-f]{64}$")
+            self.assertEqual(self._run_rust_cache_identity(root), (0, baseline))
+            for changes in (
+                {"CODEQL_VERSION": "2.27.4"},
+                {"FAKE_COMPILER": "rustc changed compiler"},
+                {"FAKE_TOOLCHAIN": "nightly-fixture-linux"},
+                {"SOURCE_SHA": "b" * 40, "FAKE_HEAD": "b" * 40},
+                {"CODEQL_EXTRACTOR_RUST_OPTION_CARGO_FEATURES": "changed option"},
+                {"CACHE_REPOSITORY": "456"},
+                {"CACHE_PR": "13", "GITHUB_REF": "refs/pull/13/merge"},
+                {"RUNNER_ARCH": "ARM64"},
+            ):
+                with self.subTest(changes=changes):
+                    status, changed = self._run_rust_cache_identity(root, **changes)
+                    self.assertEqual(status, 0)
+                    self.assertNotEqual(changed, baseline)
+            (root / "codeql/rust/tools/extractor").write_bytes(b"changed fixed compiler")
+            status, changed = self._run_rust_cache_identity(root)
+            self.assertEqual(status, 0)
+            self.assertNotEqual(changed, baseline)
+
+    def test_rust_cache_rejects_untrusted_context_or_workspace_target(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for changes in (
+                {"GITHUB_EVENT_NAME": "pull_request_target"},
+                {"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main"},
+                {"GITHUB_REF": "refs/pull/99/merge"},
+                {"SOURCE_SHA": "b" * 40},
+                {"CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR": str(root / "workspace/target")},
+                {"CODEQL_VERSION": ""},
+                {"CODEQL_PATH": str(root / "missing/codeql")},
+            ):
+                with self.subTest(changes=changes):
+                    status, output = self._run_rust_cache_identity(root, **changes)
+                    self.assertNotEqual(status, 0)
+                    self.assertEqual(output, "")
+
+    def test_rust_cache_is_exact_pr_only_and_saves_only_successful_analysis(self) -> None:
+        selection = "contains(format(',{0},', env.SELECTED_LANGUAGES), format(',{0},', matrix.language))"
+        names = (
+            "Identify Rust extractor Cargo cache", "Restore Rust extractor Cargo cache",
+            "Save Rust extractor Cargo cache",
+        )
+        for name in names:
+            step = self._rust_cache_step(name)
+            condition = re.search(r"if: \$\{\{ (.*?) \}\}", step).group(1)
+            for event in ("pull_request", "pull_request_target", "push", "schedule", "workflow_dispatch"):
+                for language in ("rust", "python"):
+                    for selected in (True, False):
+                        for successful in (True, False):
+                            for hit in ("true", "false", ""):
+                                expression = condition.replace(selection, str(selected))
+                                for variable, value in (
+                                    ("matrix.language", language), ("github.event_name", event),
+                                    ("steps.codeql-analyze.outcome", "success" if successful else "failure"),
+                                    ("steps.rust-cargo-restore.outputs.cache-hit", hit),
+                                ):
+                                    expression = expression.replace(variable, repr(value))
+                                expression = expression.replace("success()", str(successful))
+                                expression = expression.replace("&&", " and ").replace("||", " or ")
+                                actual = eval(expression, {"__builtins__": {}}, {})
+                                expected = event == "pull_request" and language == "rust" and selected
+                                if name.startswith("Save"):
+                                    expected = expected and successful and hit != "true"
+                                self.assertEqual(actual, expected, (name, event, language, hit))
+        analyze = job_body(self.workflow, "analyze")
+        for name in (names[0], "Perform CodeQL Analysis"):
+            self.assertIn(
+                "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR: ${{ runner.temp }}/codeql-rust-cargo-target",
+                self._rust_cache_step(name),
+            )
+        for name, action in ((names[1], "restore"), (names[2], "save")):
+            step = self._rust_cache_step(name)
+            self.assertIn(
+                f"actions/cache/{action}@55cc8345863c7cc4c66a329aec7e433d2d1c52a9", step,
+            )
+            self.assertIn("path: ${{ runner.temp }}/codeql-rust-cargo-target", step)
+            self.assertIn("key: ${{ steps.rust-cargo-key.outputs.key }}", step)
+            self.assertNotIn("restore-keys:", step)
+        self.assertLess(analyze.index(names[1]), analyze.index("Perform CodeQL Analysis"))
+        self.assertGreater(analyze.index(names[2]), analyze.index("Perform CodeQL Analysis"))
 
     def test_pr_rust_config_limits_scanning_to_production_paths(self) -> None:
         config = RUST_PR_CODEQL_CONFIG.read_text(encoding="utf-8")
@@ -335,6 +545,7 @@ class CodeQLWorkflowTests(unittest.TestCase):
         self,
         security_conclusion: str,
         *,
+        include_actions: bool = True,
         run_started_at: str = "2026-08-09T00:10:00Z",
         security_started_at: str | None = "2026-08-09T00:11:00Z",
         security_completed_at: str = "2026-08-09T00:11:02Z",
@@ -346,6 +557,7 @@ const endpoints = {
   listJobsForWorkflowRun: Symbol('listJobsForWorkflowRun'),
   listFiles: Symbol('listFiles'),
   listCommits: Symbol('listCommits'),
+  getCommit: Symbol('getCommit'),
   listForRef: Symbol('listForRef'),
 };
 const commits = {
@@ -370,10 +582,14 @@ const github = {
     },
     checks: { listForRef: endpoints.listForRef },
     repos: {
-      getCommit: async ({ ref }) => ({ data: { sha: ref, ...commits[ref] } }),
+      getCommit: endpoints.getCommit,
     },
   },
-  paginate: async (endpoint, params) => {
+  paginate: async (endpoint, params, mapPage) => {
+    if (endpoint === endpoints.getCommit) {
+      const commit = { sha: params.ref, ...commits[params.ref] };
+      return mapPage({ data: commit });
+    }
     if (endpoint === endpoints.listFiles) {
       return [
         { filename: 'src/lib.rs', status: 'modified' },
@@ -381,7 +597,7 @@ const github = {
       ];
     }
     if (endpoint === endpoints.listCommits) {
-      return [{ sha: 'cccccccccccccccccccccccccccccccccccccccc' }, { sha: 'dddddddddddddddddddddddddddddddddddddddd' }];
+      return Object.keys(commits).sort().map((sha) => ({ sha, parents: commits[sha].parents }));
     }
     if (endpoint === endpoints.listWorkflowRuns) {
       return [{
@@ -406,6 +622,7 @@ const github = {
           completed_at: '2026-08-09T00:14:00Z',
         },
         { name: 'Analyze (rust)', completed_at: '2026-08-09T00:19:00Z' },
+        ...(INCLUDE_ACTIONS ? [{ name: 'Analyze (actions)', completed_at: '2026-08-09T00:19:00Z' }] : []),
       ].map((job) => ({
         ...job,
         status: 'completed',
@@ -432,6 +649,7 @@ const context = {
   payload: {
     pull_request: {
       number: 4310,
+      changed_files: 2,
       created_at: '2026-08-09T00:00:00Z',
       base: { sha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' },
       head: { sha: 'dddddddddddddddddddddddddddddddddddddddd', ref: 'feature-3790', repo: { id: 7 } },
@@ -451,7 +669,7 @@ PREFLIGHT_SCRIPT
   process.stderr.write(String(error.stack || error));
   process.exitCode = 1;
 });
-""".replace("SECURITY_CONCLUSION", json.dumps(security_conclusion)).replace(
+""".replace("INCLUDE_ACTIONS", json.dumps(include_actions)).replace("SECURITY_CONCLUSION", json.dumps(security_conclusion)).replace(
             "RUN_STARTED_AT", json.dumps(run_started_at)
         ).replace("SECURITY_STARTED_AT", json.dumps(security_started_at)).replace(
             "SECURITY_COMPLETED_AT", json.dumps(security_completed_at)

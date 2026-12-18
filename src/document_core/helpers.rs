@@ -65,6 +65,7 @@ pub(crate) fn logical_to_text_offset(para: &Paragraph, logical_offset: usize) ->
             if logical_idx == logical_offset {
                 return (text_idx, true);
             }
+            continue;
         }
         // 텍스트 문자
         if text_idx < text_len {
@@ -108,11 +109,6 @@ pub(crate) fn logical_paragraph_length(para: &Paragraph) -> usize {
         .iter()
         .filter(|ctrl| is_logical_inline_control(ctrl))
         .count();
-    let char_overlap_count = para
-        .controls
-        .iter()
-        .filter(|ctrl| matches!(ctrl, Control::CharOverlap(_)))
-        .count();
     let logical_positions = find_logical_control_positions(para);
     let max_inline_end = para
         .controls
@@ -124,7 +120,7 @@ pub(crate) fn logical_paragraph_length(para: &Paragraph) -> usize {
         .map(|pos| pos + 1)
         .unwrap_or(0);
 
-    (text_len + inline_count + char_overlap_count).max(max_inline_end + char_overlap_count)
+    (text_len + inline_count).max(max_inline_end)
 }
 
 /// 반환: positions[i] = para.controls[i]가 삽입되어야 할 텍스트 문자 인덱스
@@ -162,7 +158,26 @@ pub(crate) fn get_textbox_from_shape(
     drawing.text_box.as_ref()
 }
 
-/// ShapeObject에서 TextBox 가변 참조를 추출하는 헬퍼
+/// 셀 편집 주소로 지정한 글상자를 찾는다. 묶음도 원본 자식 순서의 글상자 번호로 구분한다.
+pub(crate) fn get_textbox_at(
+    shape: &crate::model::shape::ShapeObject,
+    index: usize,
+) -> Option<&crate::model::shape::TextBox> {
+    shape.textbox_shape_at(index)?.drawing()?.text_box.as_ref()
+}
+
+pub(crate) fn get_textbox_at_mut(
+    shape: &mut crate::model::shape::ShapeObject,
+    index: usize,
+) -> Option<&mut crate::model::shape::TextBox> {
+    shape
+        .textbox_shape_at_mut(index)?
+        .drawing_mut()?
+        .text_box
+        .as_mut()
+}
+
+/// 독립 ShapeObject의 TextBox 가변 참조를 추출한다.
 pub(crate) fn get_textbox_from_shape_mut(
     shape: &mut crate::model::shape::ShapeObject,
 ) -> Option<&mut crate::model::shape::TextBox> {
@@ -347,6 +362,9 @@ pub(crate) fn parse_char_shape_mods(json: &str) -> crate::model::style::CharShap
     if let Some(v) = json_u16(json, "fontId") {
         mods.font_id = Some(v);
     }
+    if let Some(v) = json_str(json, "fontName") {
+        mods.font_name = Some(v);
+    }
     if let Some(v) = json_color(json, "textColor") {
         mods.text_color = Some(v);
     }
@@ -427,8 +445,79 @@ pub(crate) fn parse_char_shape_mods(json: &str) -> crate::model::style::CharShap
     mods
 }
 
+/// JSON 의 문자열 밖 공백(스페이스·탭·줄바꿈)을 걷어낸다 (#8439).
+///
+/// 아래 `json_*` helper 들은 `"키":값` 꼴의 고정 문자열을 찾는다. `{"alignment": "center"}` 처럼
+/// 콜론 뒤에 공백이 있는 표준 JSON(Python `json.dumps`·`jq` 기본 출력)은 그대로면 키를 찾지
+/// 못해 조용히 무시된다. 각 helper 입구에서 이 함수를 거쳐 공백 유무와 관계없이 같은 결과를
+/// 내게 한다. 문자열 안의 공백과 이스케이프는 보존하고, 걷어낼 공백이 없으면 복사하지 않는다.
+pub(crate) fn compact_json(json: &str) -> std::borrow::Cow<'_, str> {
+    let mut in_string = false;
+    let mut escaped = false;
+    let needs = json.chars().any(|c| {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+            false
+        } else if c == '"' {
+            in_string = true;
+            false
+        } else {
+            c.is_ascii_whitespace()
+        }
+    });
+    if !needs {
+        return std::borrow::Cow::Borrowed(json);
+    }
+    let mut out = String::with_capacity(json.len());
+    let (mut in_string, mut escaped) = (false, false);
+    for c in json.chars() {
+        if in_string {
+            out.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+        } else if c == '"' {
+            in_string = true;
+            out.push(c);
+        } else if !c.is_ascii_whitespace() {
+            out.push(c);
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+/// 문단 서식 JSON 이 바꿀 속성을 하나라도 담는지 (#8439).
+///
+/// `apply_para_format*_native` 가 읽는 키 — 문단 모양(`parse_para_shape_mods`), 탭, 테두리/배경,
+/// `borderSpacing` — 중 하나도 읽히지 않으면 적용해도 아무것도 바뀌지 않는다.
+pub(crate) fn para_format_props_have_effect(json: &str) -> bool {
+    parse_para_shape_mods(json) != crate::model::style::ParaShapeMods::default()
+        || json_has_tab_keys(json)
+        || json_has_border_keys(json)
+        || parse_json_i16_array(json, "borderSpacing", 4).is_some()
+}
+
+/// 글자 서식 JSON 이 바꿀 속성을 하나라도 담는지 (#8439). `apply_char_format*_native` 가 읽는
+/// 키는 글자 모양(`parse_char_shape_mods`)과 테두리/배경이다.
+pub(crate) fn char_format_props_have_effect(json: &str) -> bool {
+    parse_char_shape_mods(json) != crate::model::style::CharShapeMods::default()
+        || json_has_border_keys(json)
+}
+
 /// JSON에서 [v0,v1,...,v6] 형태의 u8 배열 파싱 (7 요소)
 pub(crate) fn json_u8_array(json: &str, key: &str) -> Option<[u8; 7]> {
+    let compacted = compact_json(json);
+    let json: &str = &compacted;
     let pattern = format!("\"{}\":[", key);
     let pos = json.find(&pattern)?;
     let rest = &json[pos + pattern.len()..];
@@ -448,6 +537,8 @@ pub(crate) fn json_u8_array(json: &str, key: &str) -> Option<[u8; 7]> {
 
 /// JSON에서 [v0,v1,...,v6] 형태의 i8 배열 파싱 (7 요소)
 pub(crate) fn json_i8_array(json: &str, key: &str) -> Option<[i8; 7]> {
+    let compacted = compact_json(json);
+    let json: &str = &compacted;
     let pattern = format!("\"{}\":[", key);
     let pos = json.find(&pattern)?;
     let rest = &json[pos + pattern.len()..];
@@ -467,6 +558,8 @@ pub(crate) fn json_i8_array(json: &str, key: &str) -> Option<[i8; 7]> {
 
 /// JSON에서 [v0,v1,...,v6] 형태의 u16 배열 파싱 (7 요소)
 pub(crate) fn json_u16_array(json: &str, key: &str) -> Option<[u16; 7]> {
+    let compacted = compact_json(json);
+    let json: &str = &compacted;
     let pattern = format!("\"{}\":[", key);
     let pos = json.find(&pattern)?;
     let rest = &json[pos + pattern.len()..];
@@ -495,6 +588,8 @@ pub(crate) fn json_has_border_keys(json: &str) -> bool {
 
 /// JSON에서 중첩 오브젝트를 문자열로 추출한다. (예: "borderLeft":{"type":1,"width":0,"color":"#000"})
 pub(crate) fn json_object(json: &str, key: &str) -> Option<String> {
+    let compacted = compact_json(json);
+    let json: &str = &compacted;
     let pattern = format!("\"{}\":{{", key);
     let pos = json.find(&pattern)?;
     let rest = &json[pos + pattern.len() - 1..]; // '{' 포함
@@ -655,6 +750,8 @@ pub(crate) fn build_tab_def_from_json(
 
 /// JSON "tabStops":[...] 배열에서 Vec<TabItem>을 파싱한다.
 pub(crate) fn parse_tab_stops_json(json: &str) -> Option<Vec<crate::model::style::TabItem>> {
+    let compacted = compact_json(json);
+    let json: &str = &compacted;
     use crate::model::style::TabItem;
     let key = "\"tabStops\":[";
     let start = json.find(key)?;
@@ -690,6 +787,8 @@ pub(crate) fn parse_tab_stops_json(json: &str) -> Option<Vec<crate::model::style
 
 /// JSON 배열에서 i16 값들을 파싱한다 (예: "borderSpacing":[0,0,0,0])
 pub(crate) fn parse_json_i16_array(json: &str, key: &str, count: usize) -> Option<Vec<i16>> {
+    let compacted = compact_json(json);
+    let json: &str = &compacted;
     let pattern = format!("\"{}\":[", key);
     let start = json.find(&pattern)?;
     let rest = &json[start + pattern.len()..];
@@ -708,6 +807,8 @@ pub(crate) fn parse_json_i16_array(json: &str, key: &str, count: usize) -> Optio
 
 /// 간단한 JSON boolean 파싱
 pub(crate) fn json_bool(json: &str, key: &str) -> Option<bool> {
+    let compacted = compact_json(json);
+    let json: &str = &compacted;
     let pattern = format!("\"{}\":", key);
     let pos = json.find(&pattern)?;
     let rest = &json[pos + pattern.len()..];
@@ -723,6 +824,8 @@ pub(crate) fn json_bool(json: &str, key: &str) -> Option<bool> {
 
 /// 간단한 JSON i32 파싱
 pub(crate) fn json_i32(json: &str, key: &str) -> Option<i32> {
+    let compacted = compact_json(json);
+    let json: &str = &compacted;
     let pattern = format!("\"{}\":", key);
     let pos = json.find(&pattern)?;
     let rest = &json[pos + pattern.len()..];
@@ -740,6 +843,8 @@ pub(crate) fn json_u16(json: &str, key: &str) -> Option<u16> {
 
 /// 간단한 JSON 문자열 파싱 (이스케이프 시퀀스 디코딩 지원)
 pub(crate) fn json_str(json: &str, key: &str) -> Option<String> {
+    let compacted = compact_json(json);
+    let json: &str = &compacted;
     let pattern = format!("\"{}\":\"", key);
     let pos = json.find(&pattern)?;
     let rest = &json[pos + pattern.len()..];
@@ -787,6 +892,8 @@ pub(crate) fn json_color(json: &str, key: &str) -> Option<u32> {
 
 /// 간단한 JSON u32 파싱
 pub(crate) fn json_u32(json: &str, key: &str) -> Option<u32> {
+    let compacted = compact_json(json);
+    let json: &str = &compacted;
     let pattern = format!("\"{}\":", key);
     let pos = json.find(&pattern)?;
     let rest = &json[pos + pattern.len()..];
@@ -809,6 +916,8 @@ pub(crate) fn json_i16(json: &str, key: &str) -> Option<i16> {
 
 /// 간단한 JSON f64 파싱
 pub(crate) fn json_f64(json: &str, key: &str) -> Option<f64> {
+    let compacted = compact_json(json);
+    let json: &str = &compacted;
     let pattern = format!("\"{}\":", key);
     let pos = json.find(&pattern)?;
     let rest = &json[pos + pattern.len()..];
@@ -822,6 +931,8 @@ pub(crate) fn json_f64(json: &str, key: &str) -> Option<f64> {
 
 /// JSON 필수 필드 usize 파싱 (없으면 에러)
 pub(crate) fn json_usize(json: &str, key: &str) -> Result<usize, HwpError> {
+    let compacted = compact_json(json);
+    let json: &str = &compacted;
     let pattern = format!("\"{}\":", key);
     let pos = json
         .find(&pattern)
@@ -835,6 +946,15 @@ pub(crate) fn json_usize(json: &str, key: &str) -> Result<usize, HwpError> {
     num_str
         .parse::<usize>()
         .map_err(|_| HwpError::RenderError(format!("JSON 필드 '{}' 값 파싱 실패", key)))
+}
+
+/// JSON 선택 필드 usize 파싱 (없으면 `None`, 있는데 값이 잘못되면 에러)
+pub(crate) fn json_usize_opt(json: &str, key: &str) -> Result<Option<usize>, HwpError> {
+    let pattern = format!("\"{}\":", key);
+    if !compact_json(json).contains(&pattern) {
+        return Ok(None);
+    }
+    json_usize(json, key).map(Some)
 }
 
 /// JSON 문자열 이스케이프
@@ -949,13 +1069,16 @@ pub(crate) fn color_ref_to_css(color: crate::model::ColorRef) -> String {
 /// HWPX `faceColor="none"` 은 파서가 이미 `FillType::None` 으로 읽지만(#1172), HWP 는
 /// 단색 레코드로 남는다. `color_ref_to_css` 가 상위 바이트를 버리므로 이 판정이 없으면
 /// '색 없음'이 흰색 단색으로 보인다.
+///
+/// 그러데이션·그림은 개체 속성 조회와 같은 `gradient`·`image` 로 알린다. `none` 으로 알리면
+/// 읽은 속성을 그대로 다시 쓰는 호출이 채우기를 지운다(`create_border_fill_from_json`).
 pub(crate) fn fill_json_values(
     fill: &crate::model::style::Fill,
 ) -> (&'static str, String, String, i32) {
-    use crate::model::style::FillType;
+    use crate::model::style::{FillType, HatchStyle};
     match (&fill.fill_type, &fill.solid) {
         (FillType::Solid, Some(s)) => {
-            let no_fill = s.pattern_type <= 0
+            let no_fill = s.hatch().is_none()
                 && crate::model::color::opaque_rgb(s.background_color).is_none();
             (
                 if no_fill { "none" } else { "solid" },
@@ -964,9 +1087,96 @@ pub(crate) fn fill_json_values(
                 s.pattern_type,
             )
         }
-        _ => ("none", "#ffffff".to_string(), "#000000".to_string(), 0),
+        // 무늬 없음은 -1이다. 0은 가로줄이라, 조회값을 되쓰며 fillType 만 solid 로
+        // 바꾸는 호출이 가로줄을 저장하게 된다 (#8978).
+        (FillType::Gradient, _) => (
+            "gradient",
+            "#ffffff".to_string(),
+            "#000000".to_string(),
+            HatchStyle::NONE,
+        ),
+        (FillType::Image, _) => (
+            "image",
+            "#ffffff".to_string(),
+            "#000000".to_string(),
+            HatchStyle::NONE,
+        ),
+        _ => (
+            "none",
+            "#ffffff".to_string(),
+            "#000000".to_string(),
+            HatchStyle::NONE,
+        ),
     }
 }
+
+/// 그림 채우기의 세부 값 JSON 조각(`,"image…"`). 도형 속성 조회가 쓴다.
+pub(crate) fn image_fill_json(image: &crate::model::style::ImageFill) -> String {
+    let (bright, contrast) = image.display_brightness_contrast();
+    // HWPX TOTAL(크기에 맞추어)은 HWP의 크기에 맞추어와 같은 항목으로 알린다.
+    let fill_mode = match image.fill_mode {
+        crate::model::style::ImageFillMode::Total => crate::model::style::ImageFillMode::FitToSize,
+        mode => mode,
+    };
+    format!(
+        ",\"imageBinDataId\":{},\"imageFillMode\":\"{}\",\"imageEffect\":{},\"imageBrightness\":{},\"imageContrast\":{}",
+        image.bin_data_id,
+        IMAGE_FILL_MODES
+            .iter()
+            .find(|(_, mode)| *mode == fill_mode)
+            .map_or("tileAll", |(name, _)| name),
+        image.effect,
+        bright,
+        contrast,
+    )
+}
+
+/// [`image_fill_json`]의 값으로 그림 채우기를 만든다. `imageBinDataId`가 1 이상일 때만 만든다.
+pub(crate) fn image_fill_from_json(json: &str) -> Option<crate::model::style::ImageFill> {
+    let id = json_u32(json, "imageBinDataId").filter(|id| (1..=u16::MAX as u32).contains(id))?;
+    let fill_mode = json_str(json, "imageFillMode")
+        .and_then(|name| {
+            IMAGE_FILL_MODES
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, mode)| *mode)
+        })
+        .unwrap_or_default();
+    let byte = |key: &str| json_i32(json, key).unwrap_or(0).clamp(-100, 100) as i8;
+    // 이진 FILL_INFO 순서: 첫 바이트가 화면 대비, 둘째가 화면 밝기다.
+    Some(crate::model::style::ImageFill {
+        fill_mode,
+        brightness: byte("imageContrast"),
+        contrast: byte("imageBrightness"),
+        effect: json_i32(json, "imageEffect").unwrap_or(0).clamp(0, 3) as u8,
+        bin_data_id: id as u16,
+    })
+}
+
+/// 그림 채우기 유형 이름(채우기 JSON)과 모델 값.
+pub(crate) const IMAGE_FILL_MODES: [(&str, crate::model::style::ImageFillMode); 18] = {
+    use crate::model::style::ImageFillMode as M;
+    [
+        ("tileAll", M::TileAll),
+        ("tileHorzTop", M::TileHorzTop),
+        ("tileHorzBottom", M::TileHorzBottom),
+        ("tileVertLeft", M::TileVertLeft),
+        ("tileVertRight", M::TileVertRight),
+        ("fitToSize", M::FitToSize),
+        ("zoom", M::Zoom),
+        ("total", M::Total),
+        ("center", M::Center),
+        ("centerTop", M::CenterTop),
+        ("centerBottom", M::CenterBottom),
+        ("leftCenter", M::LeftCenter),
+        ("leftTop", M::LeftTop),
+        ("leftBottom", M::LeftBottom),
+        ("rightCenter", M::RightCenter),
+        ("rightTop", M::RightTop),
+        ("rightBottom", M::RightBottom),
+        ("none", M::None),
+    ]
+};
 
 // === HTML 파싱 유틸리티 함수 ===
 
@@ -1212,34 +1422,97 @@ pub(crate) fn html_to_plain_text(html: &str) -> String {
         .to_string()
 }
 
-/// HTML 태그에서 숫자 속성값을 추출한다.
-pub(crate) fn parse_html_attr_f64(tag: &str, attr: &str) -> Option<f64> {
-    // width="200" 또는 width='200' 형식
-    let patterns = [format!("{}=\"", attr), format!("{}='", attr)];
-    for pat in &patterns {
-        if let Some(start) = tag.to_lowercase().find(&pat.to_lowercase()) {
-            let after = &tag[start + pat.len()..];
-            let delim = if pat.ends_with('"') { '"' } else { '\'' };
-            if let Some(end) = after.find(delim) {
-                let val_str = &after[..end].trim();
-                // 한글은 `width="97pt"` 로 낸다 — pt 를 px 로 읽으면 그림이 25% 작아진다.
-                // "200px"·"200" → 200.0, "97pt" → 129.3(px), "2cm"·"20mm" 도 px 로 환산.
-                let (num_str, factor) = if let Some(v) = val_str.strip_suffix("pt") {
-                    (v, 96.0 / 72.0)
-                } else if let Some(v) = val_str.strip_suffix("cm") {
-                    (v, 96.0 / 2.54)
-                } else if let Some(v) = val_str.strip_suffix("mm") {
-                    (v, 96.0 / 25.4)
-                } else if let Some(v) = val_str.strip_suffix("in") {
-                    (v, 96.0)
-                } else {
-                    (val_str.trim_end_matches("px"), 1.0)
-                };
-                return num_str.trim().parse::<f64>().ok().map(|n| n * factor);
+/// 첫 여는 태그에서 이름이 일치하는 따옴표 속성의 값을 읽는다.
+/// 다른 속성의 이름·값 안을 검색하지 않으며, 기존 따옴표 값 지원 범위를 유지한다.
+pub(crate) fn html_quoted_attribute<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
+    let bytes = tag.as_bytes();
+    let mut pos = 0;
+    while bytes.get(pos).is_some_and(u8::is_ascii_whitespace) {
+        pos += 1;
+    }
+    if bytes.get(pos) != Some(&b'<') {
+        return None;
+    }
+    pos += 1;
+    // 태그 이름을 건너뛴다. ASCII 구분자에서만 자르므로 UTF-8 값의 byte 위치도 보존한다.
+    while bytes
+        .get(pos)
+        .is_some_and(|b| !b.is_ascii_whitespace() && !matches!(b, b'>' | b'/'))
+    {
+        pos += 1;
+    }
+    loop {
+        while bytes.get(pos).is_some_and(u8::is_ascii_whitespace) {
+            pos += 1;
+        }
+        if matches!(bytes.get(pos), None | Some(b'>' | b'/')) {
+            return None;
+        }
+        let name_start = pos;
+        while bytes
+            .get(pos)
+            .is_some_and(|b| !b.is_ascii_whitespace() && !matches!(b, b'=' | b'>' | b'/'))
+        {
+            pos += 1;
+        }
+        let name_matches = tag[name_start..pos].eq_ignore_ascii_case(attr);
+        while bytes.get(pos).is_some_and(u8::is_ascii_whitespace) {
+            pos += 1;
+        }
+        if bytes.get(pos) != Some(&b'=') {
+            if name_matches {
+                return None;
+            }
+            continue;
+        }
+        pos += 1;
+        while bytes.get(pos).is_some_and(u8::is_ascii_whitespace) {
+            pos += 1;
+        }
+        if let Some(&quote @ (b'\'' | b'"')) = bytes.get(pos) {
+            pos += 1;
+            let value_start = pos;
+            while bytes.get(pos).is_some_and(|b| *b != quote) {
+                pos += 1;
+            }
+            bytes.get(pos)?;
+            let value_end = pos;
+            pos += 1;
+            if name_matches {
+                return Some(&tag[value_start..value_end]);
+            }
+        } else {
+            // 따옴표 없는 값도 한 속성으로 건너뛰어 뒤의 유효한 속성을 읽는다.
+            while bytes
+                .get(pos)
+                .is_some_and(|b| !b.is_ascii_whitespace() && *b != b'>')
+            {
+                pos += 1;
+            }
+            if name_matches {
+                return None;
             }
         }
     }
-    None
+}
+
+/// HTML 태그에서 숫자 속성값을 추출한다.
+pub(crate) fn parse_html_attr_f64(tag: &str, attr: &str) -> Option<f64> {
+    let val_str = html_quoted_attribute(tag, attr)?.trim();
+    // 한글은 `width="97pt"` 로 낸다 — pt 를 px 로 읽으면 그림이 25% 작아진다.
+    // "200px"·"200" → 200.0, "97pt" → 129.3(px), "2cm"·"20mm" 도 px 로 환산.
+    let (num_str, factor) = if let Some(v) = val_str.strip_suffix("pt") {
+        (v, 96.0 / 72.0)
+    } else if let Some(v) = val_str.strip_suffix("cm") {
+        (v, 96.0 / 2.54)
+    } else if let Some(v) = val_str.strip_suffix("mm") {
+        (v, 96.0 / 25.4)
+    } else if let Some(v) = val_str.strip_suffix("in") {
+        (v, 96.0)
+    } else {
+        (val_str.trim_end_matches("px"), 1.0)
+    };
+    num_str.trim().parse::<f64>().ok().map(|n| n * factor)
 }
 
 /// HTML 태그에서 정수 속성값을 추출한다 (colspan="3" 등).
@@ -1579,15 +1852,9 @@ pub(crate) fn border_fills_equal(
             return false;
         }
     }
-    // fill 비교 (fill_type + solid color)
-    if a.fill.fill_type != b.fill.fill_type {
-        return false;
-    }
-    match (&a.fill.solid, &b.fill.solid) {
-        (Some(sa), Some(sb)) => sa.background_color == sb.background_color,
-        (None, None) => true,
-        _ => false,
-    }
+    // 채우기는 면 색뿐 아니라 무늬 종류·무늬 색, 그러데이션, 그림, 투명도까지 모두 같아야 한다.
+    // 면 색만 비교하면 무늬만 바꾼 정의가 옛 정의로 재사용되어 칸 배경 무늬가 바뀌지 않는다.
+    a.fill == b.fill
 }
 
 #[cfg(test)]

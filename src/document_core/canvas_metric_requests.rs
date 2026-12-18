@@ -6,8 +6,8 @@ use crate::renderer::{
     composer::compose_paragraph_for_metric_requests,
     layout::{resolved_to_text_style, trace_char_width_decisions},
     supplemental_metrics::{
-        MetricContext, MetricError, SupplementalMetric, MAX_SUPPLEMENTAL_ENTRIES,
-        MAX_SUPPLEMENTAL_KEY_BYTES,
+        accepts_prepared_glyph_advance, MetricContext, MetricError, SupplementalMetric,
+        MAX_SUPPLEMENTAL_ENTRIES, MAX_SUPPLEMENTAL_KEY_BYTES,
     },
     TextStyle,
 };
@@ -61,7 +61,7 @@ impl Collector<'_> {
     fn paragraphs(&mut self, paragraphs: &[Paragraph], depth: usize) -> Result<(), MetricError> {
         for para in paragraphs {
             self.budget(1 + para.text.len() + para.controls.len(), depth)?;
-            for line in compose_paragraph_for_metric_requests(para).lines {
+            for line in compose_paragraph_for_metric_requests(para, &self.core.styles).lines {
                 for run in line.runs {
                     // Markers/overlap have their own paint contracts, not ordinary text.
                     if run.footnote_marker.is_some()
@@ -81,11 +81,11 @@ impl Collector<'_> {
                         index += count;
                         let ch = cluster.chars().next().unwrap();
                         if count != 1
-                            || decision.width_source != "heuristicHalfwidth"
+                            || !accepts_prepared_glyph_advance(decision.width_source)
                             || decision.dash_leader
                             || ch.is_whitespace()
                             || ch.is_control()
-                            || crate::renderer::boxed_pua_number(ch).is_some()
+                            || crate::renderer::enclosed_pua(ch).is_some()
                         {
                             continue;
                         }
@@ -206,12 +206,14 @@ impl DocumentCore {
         let entries = collector.entries;
         let requests = entries.values().map(|(r, _)| r.clone()).collect();
         let source = self.canvas_metric_source_revision();
-        let session = self.canvas_metrics.as_mut().unwrap();
-        session.next_request = session
-            .next_request
+        // Ticket numbers cross the WASM boundary as JavaScript numbers.
+        const MAX_SAFE_TICKET: u64 = (1 << 53) - 1;
+        let revision = self
+            .last_canvas_metric_ticket
             .checked_add(1)
+            .filter(|ticket| *ticket <= MAX_SAFE_TICKET)
             .ok_or(MetricError::LimitExceeded)?;
-        let revision = session.next_request;
+        self.last_canvas_metric_ticket = revision;
         self.canvas_metrics.as_mut().unwrap().pending = Some(PendingCanvasRequests {
             context,
             revision,

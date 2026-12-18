@@ -1,5 +1,6 @@
 import { webHyperlinkUrl } from '@/core/hyperlink';
 import { ModalDialog } from './dialog';
+import { openDesktopWebLink } from '@/desktop/desktop-host';
 import './hyperlink-dialog.css';
 
 import { t } from '../i18n/index.ts';
@@ -49,7 +50,7 @@ export class HyperlinkDialog extends ModalDialog {
     webTab.type = 'button';
     webTab.id = 'hyperlink-web-tab';
     webTab.className = 'dialog-tab active';
-    webTab.textContent = t('dialog.hyperlink.webTab.text');
+    webTab.textContent = '연결 대상';
     webTab.setAttribute('role', 'tab');
     webTab.setAttribute('aria-selected', 'true');
     webTab.setAttribute('aria-controls', 'hyperlink-web-panel');
@@ -62,14 +63,14 @@ export class HyperlinkDialog extends ModalDialog {
     panel.setAttribute('aria-labelledby', webTab.id);
     const webLabel = document.createElement('label');
     webLabel.htmlFor = 'hyperlink-uri';
-    webLabel.textContent = t('dialog.hyperlink.webLabel.text');
+    webLabel.textContent = '웹·메일·책갈피·파일·앱 주소';
     panel.append(webLabel);
     this.uriInput = document.createElement('input');
     this.uriInput.className = 'dialog-input';
     this.uriInput.id = 'hyperlink-uri';
-    this.uriInput.type = 'url';
+    this.uriInput.type = 'text';
     this.uriInput.setAttribute('aria-label', t('dialog.hyperlink.createBody.label.x36747b'));
-    this.uriInput.placeholder = 'https://example.com';
+    this.uriInput.placeholder = 'https://example.com / mailto:... / #책갈피 / 파일 경로';
     this.uriInput.value = this.initial.uri;
     const addressRow = document.createElement('div');
     addressRow.className = 'dialog-row dialog-hyperlink-address';
@@ -85,10 +86,12 @@ export class HyperlinkDialog extends ModalDialog {
       try {
         const url = webHyperlinkUrl(this.uriInput.value);
         if (!url) throw new Error('http:// 또는 https://로 시작하는 웹 주소를 입력해 주세요.');
-        const opened = window.open('about:blank', '_blank');
-        if (!opened) throw new Error('팝업이 차단되었습니다. 이 사이트의 팝업을 허용해 주세요.');
-        opened.opener = null;
-        opened.location.replace(url);
+        if (!openDesktopWebLink(window, url)) {
+          const opened = window.open('about:blank', '_blank');
+          if (!opened) throw new Error('팝업이 차단되었습니다. 이 사이트의 팝업을 허용해 주세요.');
+          opened.opener = null;
+          opened.location.replace(url);
+        }
         this.error.textContent = '';
       } catch (error) {
         this.error.textContent = error instanceof Error ? error.message : String(error);

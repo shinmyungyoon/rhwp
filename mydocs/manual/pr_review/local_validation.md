@@ -2,23 +2,138 @@
 kind: guide
 status: active
 canonical: mydocs/manual/pr_review_workflow.md
-last_verified: 2026-10-01
+last_verified: 2026-11-22
 ---
 
 # 로컬 사전 검증
 
-이 가이드는 PR의 코드·sample·frontend 변경을 로컬에서 확인하는 절차다. 선택한 검증과 생략 이유를
-PR별 review 문서에 남긴다. 같은 checkout·target·Cargo cache를 공유하는 Cargo 계열 명령은
-**반드시 하나가 끝난 뒤 다음 명령을 실행**한다.
+이 가이드는 PR의 코드·sample·frontend 변경을 로컬에서 확인하는 절차다. **PR 제출 전에 4.3의
+변경 범위별 필수 검증과 해당 역할의 보조 절차를 빠짐없이 완료한다.** 일반 기여자의 제출 검증과
+통합 담당 collaborator·maintainer의 추가 검증을 구분한다. 실행 head·base SHA, 명령·환경·실제 결과와 증적을 PR 본문 또는 기존 검증
+기록에 연결한다. 비해당 항목은 변경 범위와 소비 경로를 근거로 구분하며, 실패·미실행 항목을
+비해당으로 바꾸거나 새 PR의 CI에 넘겨 제출 전 검증을 대신하지 않는다. 정본에서 허용한 동일
+code head의 기존 CI·증적 재사용은 그 조건을 확인해 기록한다.
+
+| 적용 역할 | 검증 책임 |
+| --- | --- |
+| 일반 사용자·외부 contributor | 변경 범위에 따른 일반 검증과 Native/fresh WASM 시각 증적 제출. 조판 영향 PR의 편람 HWPX Native 383쪽 통과도 포함한다. 비공개 기준 글꼴 보유나 정본 보호 TSV 전체의 특별 하락 금지 검증은 제출 조건이 아니다. |
+| 통합 담당 collaborator·maintainer | 위 일반 검증에 더해 조판·렌더링 영향 PR의 정본 보호 TSV 전체에 대한 특별 하락 금지 검증을 완료한다. 이 특별 검증의 원본 글꼴 확보·환경 정합·보정·재검증도 통합 담당자의 책임이다. |
+
+**조판에 영향을 주는 변경이 포함된 PR은 일반 기여자를 포함하여 제출 전 최종 head에서
+행정업무운영 편람 HWPX Native 383쪽을 정본에 대조해 통과해야 한다.**
+정본 보호 전쪽 검증에서 같은 head의 Native Skia로 같은 HWPX·기준 Print PDF·조판 세대·96 DPI·2px raw
+실루엣을 사용해 383쪽 전부의 90% 하한과 페이지별 정본 표시값을 확인했다면, 해당 TSV와 실행 기록을
+편람 증적으로 사용한다. 이 경우 `--handbook-gate`를 다시 실행할 필요가 없다.
+동등한 전쪽 결과가 없으면 저장소 루트에서
+`venv/bin/python scripts/visual_sweep.py --handbook-gate --out output/pr-review/<검증명>`을
+실행한다. 다른 Visual Sweep 실행에 같은 옵션을 추가해도 된다. 지원 웹폰트 공급을 사용할 수 있다.
+어느 경로든 하한 미달·정본 대비 하락·누락·쪽수 불일치는 제출 보류다. 실행 head·명령·결과와
+전체 TSV를 기록한다.
+편람 gate와 별도로, [정본 보호 TSV 전체의 특별 하락 금지 검증](../verification/visual_verification_governance.md#정본-보호-tsv의-공식-표시값-보존)은
+통합 담당 collaborator·maintainer만 수행한다. 고정한 devel에서도 재현되는 글꼴 차이는 위 절의 환경별 리뷰 하한으로 판정한다. 일반 기여자에게 비공개 기준 글꼴 설치나 이 특별 검증의 재현을 요구하지 않는다.
+기본 검증 환경에서 Native·fresh WASM 전쪽을 확인하며 추가 OS 실행은 위 절의 적용 조건과 영향 범위를 따른다.
+일반 시각 검증의 자동 90% 하한과 쪽수·내용 보존을 확인한다. 제출 전 조판·렌더링 차이는
+Native·fresh WASM 양쪽 모두 전쪽 98% 이상으로 보정하고, 가능한 경우 100%까지 개선한다.
+동일한 글꼴을 확보해 적용할 수 없어 그 차이만 남은 쪽의 예외와 별도의 px 회귀 자격은
+[페이지별 제출 판정](../verification/visual_verification_governance.md#페이지별-tsv와-pr-재검토-필수-조건)을 따른다.
+
+체리픽 통합 담당자는 조판·렌더링 변경을 제출하기 전에 원 PR별 Native·fresh WASM 전쪽 TSV를
+최종 후보와 같은 조건으로 쪽마다 비교한다. 원 PR보다 낮은 쪽이 하나라도 있으면 원인을 확인하고
+해결한 뒤 전쪽을 다시 검증한다. 하락이나 증적 누락이 남으면 제출·승인·병합을 보류한다.
+[원 PR 대비 시각 하락 확인](multi_pr_update_branch.md#원-pr-대비-시각-하락-확인)을 따른다.
+
+조판 영향 PR은 편람 검사와 함께 **기여자 공통 보호 검사**도 제출 전 최종 head에서 실행한다.
+공개 웹폰트로 재현을 확인한 4개 문서의 Native/fresh WASM을 한 번에 검사하며,
+입력·기존 Print PDF·측정 조건을 자동 선택한다. 한컴 설치·MCP·비공개 기준 글꼴는 필요하지 않다.
+[공통 검사 명령과 제출물](../verification/visual_sweep_guide.md#기여자-공통-보호-검사)을 따른다.
+두 경로의 전쪽 TSV와 대표 review·overlay를 제출하고, 실행 실패·누락·쪽수 불일치 또는
+해당 문서의 정본 raw 표시값 하락이면 제출을 보류한다. 이 검사는 변경 대상 문서 자체의
+시각 검증과 통합 담당자의 정본 전체 특별 검증을 대체하지 않는다.
+
+Native와 fresh WASM 시각 검증에서 원본 글꼴을 고를 때는
+[시각 검증의 글꼴 선택 순서](../verification/visual_sweep_guide.md#시각-검증의-글꼴-선택-순서)를 따른다.
+보호 문서의 글꼴 조건은 [공식 공급 자료](../../verification/protected-font-supply/README.md),
+실행·재검증은 [공급 재현 절차](../verification/visual_sweep_guide.md#정본-보호-문서의-글꼴-공급-재현)를 따른다.
+보호 시각 비교에는 필요한 기준 글꼴을 공급하고, Rust 회귀에는 아래 최소 글꼴 환경을 사용한다.
+
+일반 제출은 **검증을 완료한 Open PR**로 한다. Draft는 미완성 설계·WIP의 조기 논의처럼 특별한
+목적을 명시한 경우에만 사용하며, 에이전트는 작업지시자의 명시적 Draft 지시가 있어야 생성한다.
+단순한 PR 생성 승인, 번호 확보, CI 시작·대기 또는 필수 검증 실패·미완료는 Draft 예외 사유가 아니다.
+예외 Draft도 목적·미완료 항목·완료 계획을 본문에 적고 Ready 전환 전에 필수 검증을 모두 마친다.
+
+선택한 검증과 정본이 허용한 재사용·비해당 사유를 PR별 검증 기록에 남긴다.
+같은 checkout·target·Cargo cache를 공유하는 Cargo 계열 명령은 **반드시 하나가 끝난 뒤 다음
+명령을 실행**한다.
 
 로컬 검증 로그(`*.log`)는 저장소의 ignored `output/pr-review/<review-id>/logs/`에 기록한다.
 `/private/tmp`이나 추적되는 문서·asset 경로에 로그를 만들거나 커밋하지 않는다. PR review 문서에는
-실행 head·명령·결과와 필요한 증적의 위치를 요약한다. merge 뒤 해당 review의 `output` 정리는
+실행 head·명령·결과와 필요한 증적의 위치를 요약한다. 검토 종료 뒤에는 **`output/pr-review` 전체**의
+불필요한 산출물을 점검·정리한다. 검토별 저장 경로가 정리 범위를 제한하지 않는다. 삭제 전 사용·소유·
+증적 보존 확인, 활성 작업·공유 캐시의 보존과 정리 결과 기록은
 [merge 후속 처리](post_merge.md#77-branch-worktree-검토-전용-target-정리)를 따른다.
 
-모든 PR review Cargo 실행은 기본 증분 빌드를 사용한다. 전체 회귀는 host마다 고정한
-`target/pr-review`를 재사용해 이전 review의 debug/release 산출물과 분리한다. Cargo가 소스·feature·compiler
-변경을 판별해 필요한 unit만 다시 빌드한다.
+기존 회귀 실패는 [해결 PR의 선행 분석](../codex/docs_and_git_workflow.md#기존-이슈와-해결-pr의-선행-분석)으로
+원 이슈·원 PR·실제 통합 및 후속 보정의 원인·기대값·검증 범위를 먼저 확인한다. 실패 항목마다
+현재 base/head와 대조하며, 리베이스로 반영한 기능의 실패도 같은 순서로 조사한다.
+필수 근거 부족·미해결 항목을 `미검증`으로 기록한 채 PR을 제출하지 않는다. 승인된 작업 범위는
+근거 확보·원인 보정·실제 재검증까지 완료하며, 그 전에는 PR 생성·승인·통합을 보류한다.
+
+기존 렌더링 회귀가 실패하면 검사부터 바꾸지 않는다. **원본 입력 출력 보정 → 독립 한컴 Print PDF와
+Native/fresh WASM의 관련 모든 페이지에서 90% 이상 확인 → 독립 기대값에 따라 필요한 검사 변경**
+순서로 진행한다. 새 회귀의 추가도 같은 90% 선행 조건을 따른다. 실물 배치는 절대 px 좌표·고정 px
+영역으로 선택하지 않고 문단·줄·개체의 소유·순서·보존·포함·겹침 관계로 검사한다. 다만 완료된
+해당 페이지의 Native/fresh WASM `silhouette_raw_match_percent`가 각각98% 이상이고 독립 PDF와 직접 판독을 마쳤으면
+±2px 좌표 고정도 허용한다. 문서 전체98% 이상은 요구하지 않는다.
+[페이지별 px 회귀 조건](visual_fixture_evidence.md#완료-페이지의-98-이상-실루엣과-px-좌표-회귀)을 따른다. 상세 절차는
+[시각 선행 조건](visual_fixture_evidence.md#렌더링-회귀-테스트-신규-추가의-시각-검증-선행-조건)과
+[기존 기대값 재검토](visual_fixture_evidence.md#기존-회귀-테스트의-기대값-재검토)를 따른다.
+
+현재 브랜치에서 전쪽 Native/fresh WASM 최저 90% 이상·독립 PDF 쪽수 일치·직접 판독을
+확인한 문서는 실패 검사를 먼저 재검토한다. **쪽수 검사도 포함**하며, 잘못된 px·고정 영역·과거
+쪽수 핀은 문단·줄·개체 소속, 내용 순서·보존·포함·겹침 관계로 수정한다. 정확한 독립 기대값은
+유지하고 구현을 고친다. 이미 보정한 문서는 과거 base 미달이나 이슈 등록만으로 제거하지 않는다.
+
+전쪽 Native/fresh WASM 검증과 직접 판독을 마친 **현재 보정 대상 문서**는 기존 회귀가
+통과 중이어도 그 문서를 사용하는 절대 px 좌표·고정 영역 검사를 확인하고 관계 검사로
+바꾼다. 위 페이지별 98% 이상·직접 판독 조건을 충족한 쪽의 ±2px 좌표 검사는 유지·추가할 수 있다.
+대상 문서의 원본 경로를 따라 검사·공용 corpus 참조를 확인하며 다른 문서로 범위를
+확장하지 않는다. 기존 검사 함수 안에서 쪽 소속·내용 순서·누락·중복·포함·겹침을 보호하고,
+독립 PDF 쪽수 대조에는 대응 내용 보존을 함께 검사한다. 원본 글자모양·셀 속성에서 계산한
+크기와 실제 줄·개체의 포함 또는 비율 관계는 유지할 수 있다. 소스 단위를 px로 환산했다는
+이유만으로 이 원본 계약을 제거하지 않는다. 변경 보고에는 기존에 이미 관계 검사였던 범위,
+실제로 교체한 핀, 새로 보완한 내용 관계와 재사용한 시각 증거를 구분해 기록한다.
+
+미달 문서는 **같은 원본·같은 미해결 범위가 기존 이슈에 등록되어 있는지 먼저 확인**한다.
+등록되어 있으면 제거 전 검사 모듈 전체를 helper와 함께 `.rs.txt`로 보존하고, source commit·Git blob·
+SHA-256·이전/보존 경로·활성 유지/제거 목록·복원 조건을 기록한다. 입력·PDF·검증 근거를 해당 이슈에
+연결한 뒤 해당 회귀 함수·assertion·baseline/manifest 및 자동 수집 참조를 제거하고 남은 검증을 계속한다. 원본·PDF와 범위 밖의 정상 검사는 보존한다. 관련 이슈가 없을 때만
+별도 이슈를 등록하며, **개인의 작업 이슈를 공통 이관 대상으로 자동 지정하지 않는다.**
+상세 판정·기록은 [기존 기대값 재검토](visual_fixture_evidence.md#기존-회귀-테스트의-기대값-재검토)와
+[기존 이슈 확인·처리](visual_fixture_evidence.md#90-미만-회귀-대상의-별도-이슈-이관)를 따른다.
+
+**SHA를 고정한 `upstream/devel`에서 이미 90% 미만인 원본에 등록되어 있던 회귀 검사**가
+부적합한 경우에만
+[별도 이슈 이관](visual_fixture_evidence.md#90-미만-회귀-대상의-별도-이슈-이관)에 따라 기존 이슈 등록 여부를 먼저 확인하고
+해당 회귀 검사와 HWP/HWPX/PDF를 활성 검증 경로에서 제거·이관한다. 별도 이슈에서
+보정·90% 이상·확대 판독 후 관계형 회귀를 복원한다.
+같은 원본·독립 Print PDF의 base/head 비교로 기존 미달을 입증한다. 현재 수정으로 생긴 회귀는
+구현을 고치며, base가 미검증이면 이관 판정을 보류한다. 이관 범위와 현재 PR의 완료 범위를 구분한다.
+
+90% 이상이어도 [수식·간격 확대 판독](visual_fixture_evidence.md#90-통과-후-수식간격의-확대-판독)을
+수행한다. 변경 영역·알려진 차이·사용자 지적 영역을 같은 배율로 대조해 수식 모양·장평·미세 간격을
+확인하고, 결함이 보이면 전체 회귀를 반복하기 전에 출력 보정과 새 source의 시각 재검증을 진행한다.
+
+모든 PR review Cargo 실행은 기본 증분 빌드를 사용한다. macOS·Linux·Windows 모두 각 host의 **기본 rhwp
+작업공간 아래 `target/pr-review` 한 곳**을 Native·WASM·lint·회귀에 재사용한다. review worktree가 바뀌어도
+동일한 물리 경로를 절대 경로로 전달한다. `target/<issue>`, `target/pr-<번호>`, `target/pr-review/<issue>`나
+worktree 안의 별도 `target/pr-review`를 새로 만들지 않는다. Cargo의 캐시를 재사용하더라도 실제
+산출물의 소유와 최종 head 검증을 확인한다.
+
+같은 target에서 기준과 후보를 번갈아 빌드하면 공통 경로의 실행 파일이나 `deps/librhwp.rlib`가
+직전에 다른 소스로 만든 산출물로 덮일 수 있다. 산출물의 소유가 의심되면 해당 소스의 **라이브러리와
+실행 파일을 함께** 다시 빌드해 상세 로그로 두 소스 unit의 재컴파일을 확인한다. 실제 변경 경계에
+해당하는 대표 입력을 실행해 기준과 후보의 동작을 확인한다. 잘못된 산출물로 비교했다면 실제 후보로
+다시 수행한다.
 
 `target/pr-review`는 **이동하거나 이름을 바꾸지 않는다**. 일부 통합 테스트의 `CARGO_BIN_EXE_*` fallback은
 컴파일 당시 절대 target 경로를 가질 수 있어, 빌드 뒤 directory를 옮기면 실행 파일을 찾지 못한다. 최초
@@ -27,13 +142,196 @@ PR별 review 문서에 남긴다. 같은 checkout·target·Cargo cache를 공유
 Cargo 검증을 시작하기 전에는 target 하위 directory와 실행 중인 Cargo/Rust 작업을 확인한다.
 `target/pr-review`와 shared target/debug, target/release, target/release-test,
 target/wasm32-unknown-unknown, 다른 작업의 산출물은 삭제 대상으로 가정하지 않는다.
+다만 검증·후속 처리 종료 시에는 기본 작업공간의 `target/pr-review/debug` 전체를
+[종료 정리 절차](post_merge.md#771-검토-전용-target)에 따라 삭제한다. 실행 중인 빌드·테스트가
+없음을 확인하며, 공유 target 루트와 다른 profile은 재사용한다.
+
+디스크 공간이 부족하면 공유 빌드 캐시를 정리하기 전에 종료된 검증용 Chromium/Puppeteer
+임시 프로필의 삭제를 검토한다. 기본 후보는 24시간 이상 지난 항목이며 실행 중인 프로세스의
+경로·열린 파일 참조와 잠금 PID를 확인한 뒤 정확한 임시 경로만 정리한다. 현재 프로필·일반
+사용자 프로필·검증 증적은 보존하고 삭제 목록·확인 근거·전후 여유 공간을 로그에 남긴다.
+Linux Snap 경로와 상세 절차는 [디스크 공간 정리](../dev_environment_guide.md#디스크-공간이-부족할-때)를 따른다.
+
+`target/pr-review`의 종료된 오래된 증분 캐시도 디스크 정리 후보로 권장한다. 공유 target을
+사용하는 Cargo·rustc·wasm-pack·wasm-opt 작업이 모두 종료된 뒤 사용하지 않는 정확한
+`incremental` 하위 캐시 경로만 삭제한다. target 전체·프로필 디렉터리·실행 파일·`deps`·
+`.fingerprint`와 다른 작업의 산출물은 보존하고, 삭제 경로·확인 근거·전후 여유 공간을 기록한다.
+이 증분 캐시 정리와 검토 종료 후의 `target/pr-review/debug` 전체 삭제는 별개 절차다.
 
 ~~~bash
-find target -mindepth 1 -maxdepth 1 -type d -exec du -sh {} \;
+find "${rhwp_review_source_dir:?기본 작업공간 경로를 먼저 고정하세요}/target" -mindepth 1 -maxdepth 1 -type d -exec du -sh {} \;
 pgrep -alf '(^|/)(cargo|rustc|wasm-pack)( |$)' || true
 ~~~
 
+### 편람 130쪽의 WMF 렌더링 차이
+
+여기서 130쪽은 TSV의 `page=130`, 즉 PDF의 130번째 쪽이며 지면에 인쇄된 쪽 번호는
+122다. 2026-11-07 완료한 전쪽 검증(96 DPI, 색상 경계 보정 전 2px 실루엣)의 실제 값은
+다음과 같다.
+
+| 원본 | Native raw | fresh WASM raw | 경계 보정 후 보조값 |
+| --- | ---: | ---: | ---: |
+| 편람 HWP | 99.96% | 99.96% | 양쪽 99.97% |
+| 편람 HWPX | 99.96% | 99.96% | 양쪽 99.97% |
+
+HWP/HWPX의 Native·fresh WASM 네 결과 모두 **나머지 382쪽은 raw 100.00%**다.
+일반 기여자에게도 적용되는 편람 검사는 이 중 HWPX Native의 383쪽을 선택하여
+나머지 382쪽의 100.00%와 130쪽의 raw 99.96% 대비 하락이 없는지 확인한다. 필요한 글꼴은
+지원 웹폰트 공급 경로를 사용할 수 있다. HWP·fresh WASM 및 다른 문서까지 정본 전체를
+대조하는 특별 하락 금지 검증은 통합 담당 collaborator·maintainer가 별도로 수행한다.
+
+행정업무운영 편람의 이 쪽에는 알려진 WMF 렌더링 차이가 있다. 이 WMF 영역을 독립 한컴
+Print와 100% 일치시키는 보정을 이번 PR 검증의 완료 조건으로 요구하지 않으며, 100%를
+강제하는 회귀 기대값도 추가하지 않는다. 130쪽은 전쪽 TSV에 포함하고 실제 raw와
+review·overlay에서 확인한 WMF 차이를 그대로 기록한다.
+
+### 최신 devel 비교용 빌드 보존
+
+`git fetch upstream devel` 후 로컬 `devel`의 SHA가 `upstream/devel`과 같으면, 기본 rhwp 작업공간에서
+`devel`을 빌드해 비교용 산출물을 확보한다. 작업 트리가 깨끗하고 실행 중인 빌드·테스트가 없는지
+확인한 뒤 수행하며, 이 경우 비교용 임시 worktree 생성을 생략한다. 새 리뷰는 후보 브랜치로 전환하기
+전에 기준 빌드를 확보한다.
+
+공용 `target/pr-review`에서 완성한 Native 실행 파일과 WASM 패키지를 후보 빌드 전에
+`output/pr-review/<검토명>/base-tools/` 아래에 고정한다. 기준 source SHA, 빌드 명령·옵션,
+실행 파일과 WASM의 JS·바이너리 SHA-256을 같은 검토 디렉터리에 기록한다. 이미 같은 SHA·빌드
+조건으로 고정한 산출물이 있고 해시가 일치하면 재사용한다. 시각 비교는 이 실행 파일을 `--rhwp-bin`,
+WASM 패키지를 `--wasm-pkg`로 지정한다. 후보 역시 별도 output 경로에 고정한다.
+
+후보 브랜치에서 실행 중인 검증이나 미커밋 변경이 있으면, 같은 SHA로 이미 고정한 기준 산출물을
+사용하거나 해당 작업이 끝난 뒤 기준을 준비한다. `devel` 동기화로 기준 SHA가 달라졌다면 그 SHA를
+빌드하고 보존한다.
+
+#### 평소 리뷰
+
+변경 범위에 따른 4.3의 검증과 기존 OS별 격리 절차를 따른다. 기준판 비교가 필요한 리뷰에서는
+최신 `upstream/devel`과 일치하는 깨끗한 checkout에서 다음 명령으로 기준판을 고정하거나 재사용한다.
+
+~~~sh
+python3 scripts/review_base_tools.py
+~~~
+
+기본 기준 ref는 `upstream/devel`이다. 이미 지정된 `CARGO_TARGET_DIR` 또는 Cargo에 설정된
+별도 target을 사용한다. Cargo가 일반 `target/`을 사용하는 환경에서는 Git 기본 작업공간의
+`target/pr-review`를 사용한다. 기본 출력은 같은 기본 작업공간의
+`output/pr-review/<기준 커밋의 전체 SHA>/base-tools/`다. 검토명이 주어지지 않은 경우 SHA를
+검토명으로 사용하므로 연결된 worktree에서도 같은 기준판을 찾는다. 기존의 검토명 디렉터리를
+사용하려면 `--out output/pr-review/<검토명>/base-tools`를 지정한다. 다른 공용 target은
+`--target-dir`, 다른 기준 커밋은 `--ref`로 각각 바꿀 수 있다. 명시한 상대 경로는 실행 위치 기준이다.
+
+최초 실행은 Native Skia CLI와 표준 release web 패키지를 전용 임시 위치에 빌드한 뒤 한 번에
+공개한다. Cargo가 보고한 실행 파일과 설치본의 해시, Native·WASM 의존 파일에 기록된
+소스 경로도 확인해 공용 target의 다른 checkout 산출물이 섞이면 중단한다. 같은 명령을 다시 실행하면 기준 SHA, 빌드 조건, 도구 및 고정 파일의 해시를 검사한다.
+기준판을 만든 checkout의 도구·Cargo 설정으로 재사용하려면 다른 worktree에서도
+`--source <기준-checkout>`을 지정할 수 있다. 빌드 조건을 의도적으로 바꾼 경우에는 새 출력 경로를 지정한다. 알려진 수정 전 증상이 있는 경우 실제 입력과 독립적으로 확인한
+결과를 사용한다. 결정적인 CLI 출력은 `--probe <JSON>`의 `args` 배열과 `stdout_sha256`으로
+빌드·재사용 직후 확인할 수 있다. 그림·편집 동작은 기존 재현 절차로 확인한다.
+비교 시 고정한 `rhwp`(Windows는 `rhwp.exe`)와 `pkg`를 지정한다. Studio 또는 직접 WASM PNG
+검증의 `RHWP_WASM_BUILD_MANIFEST`에 `base-tools/wasm/build.json`을 지정하면 실제 브라우저 초기화
+응답 해시를 대조한다. 후보를 실행할 때는 후보의 manifest로 바꾼다.
+
+#### 글꼴 환경이 바뀐 경우
+
+- **회귀 검사의 격리 환경이나 임시 폴더를 바꾼 경우**에는 전체 회귀에 사용할 동일한 격리
+  프로세스 안에서 `python3 scripts/review_font_preflight.py isolated --binary <release-test-libtest>`로
+  합성 글꼴 검사 한 건을 먼저 실행한다. 바이너리를 아직 준비하지 않았으면 `--binary` 대신
+  `--target-dir <공용-target>`을 사용한다. 파일 접근을 차단하는 격리 방식은 호스트에서
+  읽히는 개인 글꼴을 `--blocked-font <파일>`로 지정해 차단을 확인할 수 있다. 실제 노출 목록과
+  집중·전체 회귀는 기존 [최소 글꼴 환경 절차](#회귀-테스트의-최소-글꼴-환경)에 따라 확인한다.
+- **보호 문서의 시각 검증에 쓰는 글꼴 공급이 바뀐 경우**에는
+  [대표 쪽 글꼴 진단](../verification/visual_sweep_guide.md#글꼴-공급이-바뀐-경우의-대표-쪽-진단)에 따라
+  `review_font_preflight.py visual`로 해당 backend의 선택 기록을 대조한 뒤, 기존의 동일 조건
+  기준판·후보 전쪽 비교와 판독을 진행한다.
+
+#### nextest 성능을 조사하는 경우
+
+평소에는 기존 `cargo nextest run`을 사용한다. 단계별 시간이 필요할 때만 같은 격리 환경에서
+아래처럼 실행한다. `--` 뒤에는 평소 쓰던 `cargo nextest run`의 인자 전체를 그대로 넣는다.
+필터·스레드 수·프로필도 원래 실행에 맞춘다. `--timing`은 이번 실행의 새 파일 경로다.
+
+~~~sh
+python3 scripts/review_nextest.py --timing <검토-output>/nextest-time.json -- --locked --cargo-profile release-test --target-dir <공용-target> --tests --no-fail-fast
+~~~
+
+JSON은 Cargo 완료, 목록 수집 후 실행 시작, 첫 결과, 최종 집계와 종료 시각을 기록한다.
+첫 테스트 시작은 결과 수신 시각과 개별 실행 시간에서 구한 추정값이다. 출력에서 확인할 수
+없는 경계는 생략한다.
+
+### 리베이스로 반영한 PR의 기능 보존 검증
+
+리베이스 뒤에는 현재 작업의 개선과 **새 기준에서 들어온 PR의 기능 유지·개선**을 함께 확인한다.
+충돌 없는 자동 적용도 포함한다. 작성자·reviewer·메인터너 보정·collaborator self PR에 같은 기준을 적용한다.
+
+1. 리베이스 전 base, 새 `upstream/devel`, 리베이스 후 후보의 SHA를 고정한다. 두 base 사이의
+   commit과 병합 PR을 확인하고, 각 PR의 본문·실제 diff·회귀 검사에서 제공하는 기능과 기대 동작을
+   파악한다. 충돌을 해소한 파일만으로 대상을 정하지 않는다.
+2. 들어온 PR별로 후보 변경과의 공통 호출 경로·데이터·조건·backend를 대조한다. 기존 재현 입력과
+   정상 대조군, 중요한 적용·비적용 경계를 골라 **새 devel과 리베이스 후 후보를 같은 조건에서 실행**한다.
+   원래 작업 대상의 검증도 유지한다. 기능상 영향이 없는 PR은 실제 diff·소비 경로를 근거로 비해당
+   사유를 적으며, 시험하지 않았다는 이유로 비해당 처리하지 않는다.
+3. 기능의 실제 소비 지점까지 확인한다. 해당 PR이 다루는 편집·저장·열기·Native ABI·브라우저 동작 등은
+   그 실행 경로에서 검증한다. 조판·렌더링은 같은 원본·독립 한컴 Print PDF의 전쪽 Native/fresh WASM
+   TSV와 review·overlay 직접 판독을 대조한다. 컴파일·전체 CI 성공이나 코드가 남아 있다는 사실만으로
+   기능 보존을 판정하지 않는다.
+4. **기존 기능이 유지되거나 개선되고 현재 작업의 필수 검증도 충족하면 다음 단계로 진행한다.**
+   기능·내용 보존·배치·출력 품질이 하나라도 후퇴하면 구현이나 충돌 해소를 보정하고, 영향받은
+   원래 작업과 반영 PR 양쪽을 새 후보에서 다시 검증한다. 다른 입력의 개선·평균값으로 후퇴를
+   상쇄하거나, 기존 검사·baseline·허용치를 완화해 통과시키지 않는다. 시각 판정은
+   [devel 대비 페이지별 하락 기준](../verification/visual_verification_governance.md#upstream-devel-대비-페이지별-실루엣-하락-재검토)과
+   90%·쪽수·내용 보존·확대 판독 조건도 함께 적용한다.
+5. 기존 PR 본문 또는 검토 기록에 `반영 PR/기능 → 새 base/후보 SHA → 입력·명령·실제 결과 →
+   유지/개선/후퇴/미검증 → 보정·재검증 결과`를 연결한다. 리베이스 전 실행은 출처 기록이며 새
+   후보의 검증으로 표시하지 않는다. 실행으로 확인한 후퇴와 필수 증거 부족을 구분하고, 어느 쪽이든
+   해소 전에는 준비 완료·새 PR 생성·승인·통합을 보류한다. 별도 보고서 파일을 중복 작성할 필요는 없다.
+
+collaborator·maintainer는 이 기능 보존 검증에
+[정본 보호 TSV의 공식 두 자리 표시값 보존](../verification/visual_verification_governance.md#정본-보호-tsv의-공식-표시값-보존)도
+적용한다. 일반 사용자·외부 contributor에게 기준 글꼴 설치나 이 특별 보호 검증의 재현을 요구하지 않는다.
+수용한 최종 전쪽 검증에서 공식 표시값이 상승하면 위 정본 절차에 따라 보호 하한도 상향하고,
+이후 검증에 갱신한 TSV와 manifest를 사용한다.
+
 ### 고정 review target과 실행 환경
+
+각 OS의 [빌드 병렬도 예시](../dev_environment_guide.md#빌드-병렬도)는 `CARGO_BUILD_JOBS`의
+시작값으로 **논리 CPU 수 − 2, 최소 1개**를 권장한다. 강제값은 아니며 Native·WASM·테스트
+컴파일의 메모리·동시 작업·빌드 성능에 맞게 조절한다. 테스트 실행 스레드와 구분하며,
+fresh WASM의 `codegen-units=16`도 환경에 따라 조절할 수 있는 권장값이다. WASM용 설정은
+해당 빌드 명령 범위에만 적용한다.
+
+먼저 **기본 작업공간의 저장소 루트에서**, review worktree로 이동하기 전에 절대 경로를 고정한다.
+이 변수는 같은 셸에서 이후 검증 전체에 유지한다. 이미 review worktree에 있다면 기본 작업공간으로 돌아가
+준비하며, 그 worktree의 `git rev-parse --show-toplevel`을 공용 cache의 기준으로 사용하지 않는다.
+
+macOS·Linux 및 POSIX 셸:
+
+```bash
+rhwp_review_source_dir="$(git rev-parse --show-toplevel)"
+rhwp_review_target_dir="${rhwp_review_source_dir}/target/pr-review"
+export CARGO_TARGET_DIR="$rhwp_review_target_dir"
+```
+
+PowerShell(운영체제와 무관하게 동일):
+
+```powershell
+$rhwpReviewSourceDir = (Get-Item -LiteralPath (git rev-parse --show-toplevel)).FullName
+$rhwpReviewTargetDir = Join-Path $rhwpReviewSourceDir 'target/pr-review'
+$env:CARGO_TARGET_DIR = $rhwpReviewTargetDir
+```
+
+Windows cmd에서는 기본 작업공간에서 `RHWP_SOURCE_DIR`를 절대 경로로 고정하고
+`RHWP_REVIEW_TARGET_DIR=%RHWP_SOURCE_DIR%\target\pr-review`를 유지한다. 대화형 cmd의 준비 예시는 다음과
+같으며 `.cmd` 파일에서는 `%R` 대신 `%%R`을 사용한다.
+
+```bat
+for /f "delims=" %R in ('git rev-parse --show-toplevel') do set "RHWP_SOURCE_DIR=%R"
+set "RHWP_REVIEW_TARGET_DIR=%RHWP_SOURCE_DIR%\target\pr-review"
+set "CARGO_TARGET_DIR=%RHWP_REVIEW_TARGET_DIR%"
+```
+
+모든 Cargo `--target-dir`와
+WASM의 `CARGO_TARGET_DIR`는 위에서 고정한 같은 경로를 사용한다. 명시한 `--target-dir`는 환경변수보다
+우선하므로 환경변수만 설정한 뒤 상대 target 옵션을 그대로 쓰지 않는다. 공유 cache를 쓰는 다른 Cargo
+작업이 있으면 종료·소유를 먼저 확인하고 순차로 실행한다. 별도 경로는 사용자 명시 지시가 있을 때만 쓴다.
 
 전체 Rust 회귀의 기본 명령은 다음과 같다. 같은 `target/pr-review`를 사용하는 Cargo 계열 명령은 반드시
 앞 명령의 종료를 확인한 뒤 실행한다.
@@ -42,24 +340,29 @@ pgrep -alf '(^|/)(cargo|rustc|wasm-pack)( |$)' || true
 `run-rust-test.mjs`도 이를 기본 적용한다. lockfile 자체를 의도적으로 바꾸는 의존성 갱신 작업만 별도
 검증에서 이 규칙을 벗어날 수 있다.
 
+새 검사는 기존 자동 수집·suite·Native 실행 경로에서 실제로 실행되는지 먼저 확인한다.
+`ci.yml`에 불필요한 개별 호출을 추가하지 않으며, 실행 누락으로 추가가 필요한 경우에는
+[CI 테스트 호출 추가 기준](../github_operations.md#531-ci-테스트-호출-추가-기준)을 따른다.
+
 `wasm-pack`은 Cargo build 전에 별도 metadata를 실행하므로, WASM 검증은 raw `wasm-pack build` 대신
 아래 wrapper를 사용한다. wrapper는 두 Cargo 호출 모두에 `--locked`를 적용한다.
 
 ```bash
-CARGO_TARGET_DIR=target/pr-review scripts/wasm-pack-locked.sh --target web --out-dir pkg
+CARGO_TARGET_DIR="${rhwp_review_target_dir:?기본 작업공간에서 공용 target 경로를 먼저 고정하세요}" scripts/wasm-pack-locked.sh --target web --out-dir pkg
 ```
 
 반복 검증에는 macOS/Linux 셸에서 다음 alias를 사용할 수 있습니다.
 
 ```bash
-alias rhwp-wasm-build='CARGO_TARGET_DIR=target/pr-review scripts/wasm-pack-locked.sh --target web --out-dir pkg'
+alias rhwp-wasm-build='CARGO_TARGET_DIR="${rhwp_review_target_dir:?기본 작업공간에서 공용 target 경로를 먼저 고정하세요}" scripts/wasm-pack-locked.sh --target web --out-dir pkg'
 rhwp-wasm-build
 ```
 
 Windows PowerShell에서는 native wrapper를 사용합니다.
 
 ```powershell
-$env:CARGO_TARGET_DIR = 'target\pr-review'
+if (-not $rhwpReviewTargetDir) { throw '기본 작업공간에서 공용 target 경로를 먼저 고정하세요' }
+$env:CARGO_TARGET_DIR = $rhwpReviewTargetDir
 .\scripts\wasm-pack-locked.ps1 --target web --out-dir pkg
 Remove-Item Env:CARGO_TARGET_DIR
 ```
@@ -69,7 +372,8 @@ Remove-Item Env:CARGO_TARGET_DIR
 
 ```bat
 doskey rhwp-wasm-build=scripts\wasm-pack-locked.cmd --target web --out-dir pkg $*
-set "CARGO_TARGET_DIR=target\pr-review"
+if not defined RHWP_REVIEW_TARGET_DIR exit /b 1
+set "CARGO_TARGET_DIR=%RHWP_REVIEW_TARGET_DIR%"
 rhwp-wasm-build
 set "CARGO_TARGET_DIR="
 ```
@@ -83,7 +387,7 @@ host의 논리 CPU·메모리·동시 작업을 확인한 뒤에만 `--test-thre
 ~~~bash
 cargo nextest run --locked \
   --cargo-profile release-test \
-  --target-dir target/pr-review \
+  --target-dir "${rhwp_review_target_dir:?기본 작업공간에서 공용 target 경로를 먼저 고정하세요}" \
   --tests --test-threads <현재_환경에_맞는_값> --no-fail-fast
 ~~~
 
@@ -127,7 +431,7 @@ manifest `--check`는 아래처럼 파생 상태를 준비한 review worktree에
 node scripts/rust-test-suite-manifest.mjs --prepare
 node scripts/rust-test-suite-manifest.mjs --check --base-ref "${rhwp_review_base_sha:?검증할 PR base SHA를 먼저 고정하세요}"
 node scripts/run-rust-test.mjs issue_1234_short_description \
-  -- --cargo-profile release-test --target-dir target/pr-review
+  -- --cargo-profile release-test --target-dir "${rhwp_review_target_dir:?기본 작업공간에서 공용 target 경로를 먼저 고정하세요}"
 ~~~
 
 `tests/generated/*.rs`, unit-tier inventory, manifest는 직접 편집하거나 PR에 stage하지 않는다. Cargo generated
@@ -184,11 +488,16 @@ renderer/layout 변경을 한컴 기준 PDF와 비교할 때는 비교 하네스
 명령을 먼저 쓸 수 있다.
 
 ~~~bash
-cargo build --profile release-test --target-dir target/pr-review
-RHWP_BIN=target/pr-review/release-test/rhwp \
+cargo build --profile release-test --target-dir "${rhwp_review_target_dir:?기본 작업공간에서 공용 target 경로를 먼저 고정하세요}"
+RHWP_BIN="${rhwp_review_target_dir:?기본 작업공간에서 공용 target 경로를 먼저 고정하세요}/release-test/rhwp" \
   venv/bin/python tools/fidelity_compare/fidelity_compare.py <키> <시작쪽> <끝쪽> \
   --out-dir output/pr-review/<review-id>/fidelity-<키>
 ~~~
+
+위 `--target-dir`의 공용 `target/pr-review`는 **Cargo 컴파일 캐시**이며 모든 검토에서 재사용한다.
+반면 `--out-dir output/pr-review/<review-id>/fidelity-<키>`는 **해당 실행의 비교 증적 저장 위치**다.
+TSV·PNG·보고서를 검토별로 구분하므로 공용 빌드 캐시 재사용과 충돌하지 않는다. 증적을 나누기 위해
+별도 Cargo target을 만들지 않으며, 서로 다른 head·입력·실행의 증적을 같은 경로에 덮어쓰지 않는다.
 
 `cargo build`는 **컴파일 전용 준비 단계**이며 테스트를 실행하지 않는다. 시각 보정 중에는 이 명령으로
 빠르게 최신 SVG를 확인하되, code head가 바뀐 뒤 PR 검증을 완료하려면 위의 전체 `cargo nextest run
@@ -214,10 +523,12 @@ target을 재사용한 warm 실행은 6분 11초(build 2.74초, test 359.563초)
 이 host의 4 thread 측정값은 역사적 증적이며, 다른 Windows host의 기본값이나 상한이 아니다.
 
 ~~~powershell
-Set-Location 'C:\\Users\\admin\\Desktop\\rhwp\\rhwp'
+# 준비한 같은 셸에서 review worktree의 루트로 이동한 뒤 실행한다.
+if (-not $rhwpReviewTargetDir) { throw '공용 target 준비가 필요합니다' }
 cargo nextest run `
+  --locked `
   --cargo-profile release-test `
-  --target-dir target/pr-review `
+  --target-dir $rhwpReviewTargetDir `
   --tests --test-threads <현재_환경에_맞는_값> --no-fail-fast
 ~~~
 
@@ -270,14 +581,50 @@ git status --short --branch
 
 ## 4.2 merge simulation
 
+새 PR 제출 후보는 최신 base와의 병합뿐 아니라 **리뷰어가 지정되지 않은 본인 계정의 기존
+열린 PR 전체와의 병합도 생성 전에 시뮬레이션한다.** 이미 리뷰어가 지정된 PR은 작업 중이므로
+제외하고 근거를 기록한다. 리뷰어 미지정 Draft는 포함하며 각 대상 PR의 최신 head를 fetch해
+고정하고 후보와 개별 비교한다. 함께 통합할 대상 PR은 예정 순서의 누적 결과도 확인한다.
+대상 조회·갱신·제출 보류 조건은
+[제출 전 병합 시뮬레이션](../codex/docs_and_git_workflow.md#4-제출-후보와-본인-열린-pr의-병합-시뮬레이션)을 따른다.
+
+현재 작업 트리와 원 PR branch를 건드리지 않는 기본 경로는 다음과 같다. `head SHA`가
+가리키는 정확한 commit을 사용하며, 기존 PR을 실제로 merge하거나 push하는 명령이 아니다.
+
+~~~bash
+# 후보와 최신 base, 각 기존 PR의 fetch·SHA 확인 후 실행한다.
+rhwp_merge_log_dir="output/pr-review/<review-id>/logs"
+mkdir -p "$rhwp_merge_log_dir"
+git merge-tree --write-tree \
+  "${rhwp_review_base_sha:?최신 base SHA를 먼저 고정하세요}" \
+  "${rhwp_review_candidate_sha:?제출 후보 SHA를 먼저 고정하세요}" \
+  > "$rhwp_merge_log_dir/candidate-base-merge-tree.log" 2>&1
+
+# 본인의 리뷰어 미지정 열린 PR마다 반복한다. 각 실행의 종료 코드를 확인하고 기록한다.
+git merge-tree --write-tree \
+  "$rhwp_review_candidate_sha" \
+  "${rhwp_existing_pr_head_sha:?기존 PR 최신 head SHA를 먼저 고정하세요}" \
+  > "$rhwp_merge_log_dir/pr-${rhwp_existing_pr_number:?기존 PR 번호를 먼저 지정하세요}-merge-tree.log" 2>&1
+~~~
+
+종료 코드 0은 충돌 없음, 1은 병합 충돌이며 그 밖의 실패도 제출을 막는다. 첫 검사부터
+결과를 판정하고 실패한 상태에서 다음 명령으로 덮어쓰지 않는다. 로그에 기록된 tree SHA만
+보고 성공으로 처리하지 않는다. PR별 SHA·명령·종료 코드·충돌 파일·로그를 기존 검토 기록에
+남기고, 생성 직전 목록이나 SHA가 바뀌면 영향을 받는 검사를 다시 실행한다.
+
+실제 merge 상태와 결과 tree를 더 조사해야 할 때만 작업 전용 임시 worktree에서 다음 경로를
+사용한다. 현재 구현·검증 작업 트리에서 직접 실행하지 않는다.
+
 ~~~bash
 git switch -c prN-merge-test upstream/devel
 git merge local/prN --no-commit --no-ff
 git status
 ~~~
 
-devel 위에 PR head를 합친 결과 tree와 conflict를 확인한다. conflict 해결 방침은 작업지시자 결정이
-필요하다. 여러 PR의 누적 검토는 [다수 PR과 update branch](multi_pr_update_branch.md)를 따른다.
+devel 위에 PR head를 합친 결과 tree와 conflict를 확인한다. 승인된 보정 범위에서는 양쪽 기능을
+보존해 충돌을 해소하고 영향 검증과 시뮬레이션을 다시 수행한다. 원격 변경과 범위 밖의 추가
+조치는 기존 승인 절차를 따른다. 여러 PR의 누적 검토는
+[다수 PR과 update branch](multi_pr_update_branch.md)를 따른다.
 
 ## 4.3 변경 범위별 기본 검증
 
@@ -291,11 +638,11 @@ devel 위에 PR head를 합친 결과 tree와 conflict를 확인한다. conflict
 node scripts/rust-test-suite-manifest.mjs --prepare
 cargo fmt --all
 cargo fmt --all -- --check
-cargo clippy --locked --target-dir target/pr-review -- -D warnings
+cargo clippy --locked --target-dir "${rhwp_review_target_dir:?기본 작업공간에서 공용 target 경로를 먼저 고정하세요}" -- -D warnings
 cargo clippy --locked -p rhwp --lib --target wasm32-unknown-unknown \
-  --target-dir target/pr-review -- -D warnings
-cargo build --locked --workspace --target-dir target/pr-review
-cargo clippy --locked --workspace --all-targets --target-dir target/pr-review -- -D warnings
+  --target-dir "${rhwp_review_target_dir:?기본 작업공간에서 공용 target 경로를 먼저 고정하세요}" -- -D warnings
+cargo build --locked --workspace --target-dir "${rhwp_review_target_dir:?기본 작업공간에서 공용 target 경로를 먼저 고정하세요}"
+cargo clippy --locked --workspace --all-targets --target-dir "${rhwp_review_target_dir:?기본 작업공간에서 공용 target 경로를 먼저 고정하세요}" -- -D warnings
 node scripts/rust-test-suite-manifest.mjs --check --base-ref "${rhwp_review_base_sha:?검증할 PR base SHA를 먼저 고정하세요}"
 ```
 
@@ -323,7 +670,7 @@ remote push, PR 생성, ready 전환, merge 승인과는 별개다.
 | --- | --- |
 | mydocs만 변경 | git diff --check, 문서 경로·링크·변경 범위 확인. Cargo 생략 |
 | Rust parser/model/CLI | 모든 Rust lint 묶음, focused test, release-test 전체. 단, 4.3.0의 검토 재사용 조건이면 focused test와 GitHub 전체 CI 근거 |
-| renderer/layout/typeset/WASM | focused test, release-test 전체, Native Skia 3종, wasm-pack build, 시각 증적. 단, 4.3.0의 검토 재사용 조건이면 focused test, WASM·시각 증적과 GitHub 전체 CI 근거 |
+| renderer/layout/typeset/WASM | focused test, release-test 전체, [CI와 같은 Native Skia 사전 검사](#ci와-같은-native-skia-사전-검사), wasm-pack build, 시각 증적. 단, 4.3.0의 검토 재사용 조건이면 focused test, WASM·시각 증적과 GitHub 전체 CI 근거 |
 | rhwp-studio만 변경 | TypeScript 검사, npm test, 실제 browser 동작 |
 | npm/editor public API·transport·type | 아래 package 검증 |
 | CI workflow | [GitHub 저장소 운영 매뉴얼](../github_operations.md)의 변경 등급에 따른 workflow 구문·정책 테스트·required check 영향·최신 GitHub Actions 결과 |
@@ -338,6 +685,14 @@ remote push, PR 생성, ready 전환, merge 승인과는 별개다.
 검사와 영향 페이지 Visual Sweep을 먼저 수행해 수정 방향을 확인한다. 그 뒤 위 범위별 필수 검증을
 완료한다. 이 순서는 필수 검사를 줄이거나 4.3.0의 exact head CI 재사용 조건을 바꾸지 않는다.
 Native 선행 진단과 최종 fresh WASM 출력은 구분하고, 보정 코드가 바뀌면 영향 경계·시각 증적도 갱신한다.
+
+공통 조판·paint·font/resource 또는 실제 출력 소비 경로를 바꾸면
+[출력 백엔드 소비 경로 검증](../verification/renderer_backend_verification.md)에 따라 영향받는
+Canvas·SVG·Native PNG 등의 실제 산출물과 정상 대조군을 추가로 확인한다. 기본 PNG 경로의
+Visual Sweep은 Native Skia와 fresh WASM Canvas에서 직접 출력한다. 별도로 선택한 SVG 진단
+경로의 래스터 PNG는 Canvas·Native Skia의 실제 소비 경로 검증을 대신하지 않는다.
+공통 함수 이후 context·font 선택·합성 경로도 추적하며, 모든 backend 전수 검증 대신 변경한 값의
+실제 소비 경로로 범위를 정한다. 기존 renderer baseline의 report-only 결과와 필수 게이트를 구분한다.
 
 archive label 또는 trusted post-merge reuse topology를 바꾸면, 일반 workflow 계약 검사에 더해
 아래 두 묶음을 PR 전에 모두 실행한다. Studio E2E나 OS resource-limit처럼 이 변경 범위와
@@ -355,6 +710,29 @@ python3 -m unittest discover -s scripts/tests -p 'test_*workflow.py'
 이 묶음은 archive consumer, CI impact, CodeQL, adapter, proptest, reusable workflow의
 상호 계약을 함께 검사한다. 따라서 새 archive label이나 reusable input을 추가한 PR은
 GitHub CI에서가 아니라 PR을 열기 전에 누락된 consumer를 발견해야 한다.
+
+### 편집·저장·열기 기능의 실제 경로와 반복 저장 검증
+
+이 절은 **일반 기여자·메인터너·콜라보레이터 모두에게, 리베이스 여부와 관계없이 적용한다.**
+새 기능과 기존 기능 보정 모두 변경한 제품 진입점에서 실제 동작을 검증한다. 내부 helper나 모델 값,
+컴파일·전체 CI 통과만으로 편집·저장·열기 경로의 검증을 대신하지 않는다.
+
+- 저장 결과에 영향을 주는 API·파서·직렬화·편집 변경은 대표 입력에서
+  **편집 → 저장 → 다시 열기 → 재저장 → 다시 열기**를 실행한다. 최초 저장의 재로드뿐 아니라
+  재로드한 모델을 다시 저장한 뒤에도 변경한 속성·내용과 기존 개체·목록·참조 관계가 보존되어야 한다.
+- 지원하는 HWP/HWPX 저장 형식을 각각 확인한다. 형식 간 저장 경로를 변경했다면 해당 교차 저장도
+  포함한다. 같은 저장 영역이나 자원을 공유하는 기능은 함께 사용한 입력과 정상 대조군을 확인한다.
+- 파서·직렬화기의 저장 필드나 레코드 배치를 바꾸면, 새 코드 생성본과 이전 rhwp 릴리스 저장본을
+  각각 검증한다. 영향을 받는 기존 배치별 대표 입력을 새 코드로 열어 값을 확인하고, 편집·재저장·재열기
+  뒤에도 보존되는지 검사한다. 이전 저장본의 저장 버전 또는 커밋과 확인한 필드를 PR 본문에 적는다.
+- 중요한 경계는 실제 공개 API·저장기·파서를 호출하는 자동 회귀 검사로 남긴다. 기대값은 독립 형식
+  계약이나 유효한 저장본에서 정하며, 구현의 현재 출력을 그대로 기대값으로 복사하지 않는다.
+- PR 본문 또는 기존 검증 기록에 입력·실행 경로·source SHA·명령·결과와 내용 보존 판정을 적는다.
+  일반 기여자에게 별도 내부 review 문서 작성을 요구하지 않는다. 저장에 영향이 없는 변경은 실제
+  소비 경로를 근거로 비해당 사유를 기록한다. 조판 영향이 있으면 기존 시각 검증도 함께 완료한다.
+
+[리베이스로 반영한 PR의 기능 보존 검증](#리베이스로-반영한-pr의-기능-보존-검증)은 여기에 더해
+새 devel에서 들어온 기능과 현재 변경의 공존을 확인하는 추가 절차다.
 
 ### 4.3.0.0 상수·정책·호출 경로 변경의 동작 기반 회귀 검증
 
@@ -391,8 +769,8 @@ GitHub Full CI가 완료된 code head를 maintainer가 재검토할 때는
   끝내고 PR을 만든다.
 - focused test, `git diff --check`, 변경 문서 링크 검사, renderer의 실제 WASM/브라우저 시각 검증은
   생략하지 않는다.
-- Docker 등 표준 실행 환경이 없어서 host fallback을 썼다면, 표준 경로를 통과했다고 쓰지 않고
-  대체 명령과 환경 부재를 review 문서에 함께 기록한다.
+- Docker 사용 여부는 필수 검증의 생략 조건이 아니다. 아래 [환경별 WASM 검증](#환경에-따른-fresh-wasm-검증)에서
+  실제 사용 가능한 경로를 선택하고 명령·환경·산출물과 결과를 기록한다.
 - candidate SHA와 녹색 run, 생략한 명령과 사유를 PR review 문서에 적고, 최신 trailing 문서 head의
   aggregate 상태는 merge 직전에 다시 확인한다.
 
@@ -421,28 +799,212 @@ merge 판단에서는 다음 경계를 적용한다.
 패턴을 따른다. 근거와 재현 조건은 [#3289 CI 보고서](../../report/archives/task_m100_3289_report.md#멀티러너-거버넌스-운영-규칙)에
 기록되어 있다.
 
-일반 Rust 검증 예시는 다음과 같다. 명령은 같은 checkout에서 동시에 실행하지 않는다.
+### 회귀 테스트의 최소 글꼴 환경
+
+전체 회귀와 변경 범위의 집중 회귀는 별도로 설치한 상용 글꼴이나 개인 글꼴을 볼 수 없는
+**최소 글꼴 환경**에서 실행한다. 운영체제 동작에 필요한 기본 글꼴, 저장소의 라이선스 확인된
+기본 fallback과 검사가 명시적으로 공급하는 라이선스 확인 fixture만 허용한다. OS 기본 글꼴은
+그 종류를 기록하며 특정 시스템 글꼴이 있어야 테스트가 통과하도록 기대값을 만들지 않는다.
+글꼴 프로그램 자체를 검사할 때도 필요한 fixture를
+명시하며 시스템 설치 여부로 건너뛰지 않는다. 같은 조건에서 CI도 재현할 수 있어야 한다.
+실제 노출된 글꼴 파일 목록, 격리 방법, 실행 명령과 결과를 기록한다. 이 환경의 회귀 결과와
+독립 한컴 Print PDF에 맞는 글꼴을 공급한 Visual Sweep 결과는 별도로 보고한다.
+
+`FONTCONFIG_FILE`만 설정해 `fc-list`를 줄이는 것으로 격리를 판정하지 않는다. Native 코드는
+시스템 글꼴 디렉터리를 직접 탐색할 수 있고, `RHWP_FONT_PATH`, 명시적 경로 또는 브라우저의
+로컬 글꼴 접근도 별도 공급 경로다. 격리된 컨테이너나 OS의 파일 시스템 격리에서 이 경로들을
+함께 제한하고, 환경별 실제 탐색 경로와 목록을 확인한다. Docker는 필수가 아니다. Windows·macOS도
+같은 조건의 격리 환경을 사용한다. 격리할 수 없으면 회귀 검증을 완료한 것으로 기록하지 않는다.
+
+Ubuntu에서 `bwrap`을 사용할 수 있고 사용자 글꼴 경로가 아래와 같은 경우의 예시는 다음과 같다.
+실제 경로가 다르거나 추가 글꼴 디렉터리가 있으면 해당 경로도 숨긴다. 이 예시는 공용
+`target/pr-review`를 그대로 사용한다. Fontconfig 목록뿐 아니라 명시 경로와 fixture도 확인한다.
+
+~~~bash
+rhwp_minfont_dir="$PWD/output/pr-review/minimal-font"
+mkdir -p "$rhwp_minfont_dir/cache"
+cat > "$rhwp_minfont_dir/fonts.conf" <<EOF
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig><dir>$PWD/ttfs/opensource</dir><cachedir>$rhwp_minfont_dir/cache</cachedir></fontconfig>
+EOF
+bwrap --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+  --ro-bind /etc /etc --proc /proc --dev /dev --ro-bind /sys /sys --bind /tmp /tmp \
+  --dir "$HOME" --bind "$PWD" "$PWD" --bind "$HOME/.cargo" "$HOME/.cargo" \
+  --ro-bind "$HOME/.rustup" "$HOME/.rustup" \
+  --tmpfs /usr/share/fonts --tmpfs /usr/local/share/fonts --setenv HOME "$HOME" \
+  --setenv FONTCONFIG_FILE "$rhwp_minfont_dir/fonts.conf" --unsetenv RHWP_FONT_PATH \
+  --chdir "$PWD" sh -c 'fc-list -f "%{file}\n"; exec "$@"' sh \
+  cargo nextest run --locked --cargo-profile release-test \
+  --target-dir "${rhwp_review_target_dir:?공용 target 경로를 먼저 고정하세요}" \
+  --tests --test-threads <현재_환경에_맞는_값> --no-fail-fast
+~~~
+
+위 예시는 Ubuntu의 `/usr`·Rust 설치 위치를 전제로 하며 홈의 사용자 글꼴과 `/opt`를 노출하지
+않는다. 다른 도구 설치 위치나 OS 구조가 다르면 필요한 경로만 추가하고 글꼴이 함께 노출되지
+않는지 확인한다. 집중 검사와 Native Skia 검사에도 같은 격리를 적용하고, 실제 글꼴 프로그램을
+시험하는 fixture는 별도 명시한다.
+스크립트나 테스트가 시스템 디렉터리의 파일을 직접 공급한다면 목록 확인만으로 통과시키지 않고
+해당 공급 경로를 수정하거나 격리한다.
+
+#### macOS
+
+개인 Mac의 글꼴을 비활성화하거나 삭제하지 않는다. 현재 Mac에서 검증 프로세스에 한정해
+추가 설치 글꼴과 로컬 글꼴 접근을 차단하는 격리 환경을 사용할 수 있다. 가상 머신이나 검증 전용
+계정은 선택 사항이다. 계정만 분리하면 `/Library/Fonts`의 공유 글꼴은 그대로 보이므로 실제
+접근 범위를 확인한다. `/System/Library/Fonts` 등 OS 기본 글꼴은 보존하고 목록에 기록한다.
+`system_profiler`의 결과를 기준 목록과 대조해 한컴·개인 글꼴이 없음을 확인한다. Fontconfig
+목록만으로 CoreText가 볼 수 있는 글꼴이 격리됐다고 판단하지 않는다.
+
+~~~bash
+mkdir -p output/pr-review/minimal-font
+system_profiler SPFontsDataType -json > output/pr-review/minimal-font/macos-fonts.json
+env -u RHWP_FONT_PATH cargo nextest run --locked --cargo-profile release-test \
+  --target-dir target/pr-review --tests --test-threads <현재_환경에_맞는_값> --no-fail-fast \
+  > output/pr-review/minimal-font/macos-nextest.log 2>&1
+~~~
+
+Native Skia와 집중 검사도 이 격리 환경에서 같은 target을 순차 재사용한다. 브라우저 검사는
+로컬 글꼴 접근을 거부한 상태에서 기본 동작을 확인하며, 외부 글꼴 공급 기능은 라이선스 확인
+fixture를 명시하는 별도의 검사로 실행한다.
+
+현재 계정의 프로세스 파일 sandbox를 격리 환경으로 사용할 때도 같은 검증이 필요하다.
+`~/Library/Fonts`·`/Library/Fonts`와 추가 탐색 경로, 허용 fixture 이외의 `ttfs` 및 이전 글꼴
+캐시를 차단하고 새 캐시를 사용한다. **파일 접근 차단만으로는 충분하지 않다.** CoreText가
+개인 글꼴 별칭을 계속 열거하면서 실제 프로그램은 LastResort로 바꾸면, Chrome이 해당 글꼴을
+존재하는 것으로 오인해 한글과 UI 문자를 대체 기호로 출력할 수 있다.
+
+따라서 해당 macOS에서 검증한 `sandbox-exec` 프로필을 사용할 경우 개인 Font Registry의
+`com.apple.fonts`·`com.apple.fonts.atsbridge` 조회도 프로세스에 한정해 차단하고, CoreText와
+`system_profiler`에서 개인 글꼴이 실제로 제외되는지 확인한다. OS 글꼴의 목록 순서는 달라질
+수 있으므로 이름 순서만 비교하지 않고 파일 해시·실제 프로그램과 기본 한글 표시를 대조한다.
+일반 사용자 프로세스의 등록·표시가 바뀌지 않았다는 대조 결과도 남긴다. 개인 글꼴을 삭제하거나
+비활성화하는 방식으로 대체하지 않는다. 격리 프로필·허용 파일·실제 목록·환경별 결과를 기록한다.
+OS 버전이나 프로필 차이로 격리를 확인하지 못한 범위는 검증 결과에 명시하며, 확인한 범위만
+최소 글꼴 환경의 검증 결과로 보고한다. 이를 이유로 VM 생성이나 계정 분리를 필수로 요구하지 않는다.
+
+#### Windows
+
+개인 PC의 글꼴을 삭제하지 않는다. 한컴·사용자 글꼴을 추가하지 않은 깨끗한 Windows 가상
+머신이나 Windows Sandbox를 사용한다. Windows 기본 글꼴은 보존하고 목록·해시를 기록하며,
+사용자별 글꼴 등록과 명시적 글꼴 경로도 확인한다. DirectWrite가 보는 글꼴을 Fontconfig
+목록으로 대신하지 않는다. Windows 작업공간에 checkout과 공용 `target/pr-review`를 둔다.
+
+~~~powershell
+New-Item -ItemType Directory -Force output/pr-review/minimal-font | Out-Null
+Get-ChildItem "$env:WINDIR\Fonts" -File | Get-FileHash -Algorithm SHA256 |
+  Export-Csv output/pr-review/minimal-font/windows-fonts.csv -NoTypeInformation -Encoding UTF8
+Get-ItemProperty 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Fonts' -ErrorAction SilentlyContinue |
+  ConvertTo-Json | Set-Content output/pr-review/minimal-font/windows-user-fonts.json -Encoding UTF8
+Remove-Item Env:RHWP_FONT_PATH -ErrorAction SilentlyContinue
+cargo nextest run --locked --cargo-profile release-test --target-dir target/pr-review `
+  --tests --test-threads <현재_환경에_맞는_값> --no-fail-fast *> output/pr-review/minimal-font/windows-nextest.log
+if ($LASTEXITCODE -ne 0) { throw '최소 글꼴 전체 회귀 실패' }
+~~~
+
+운영체제 기본 목록과 별도 설치 글꼴을 구분하고, 사용자 글꼴 등록이 없다는 결과도 확인한다.
+Native Skia와 집중 검사는 같은 Windows 격리 환경에서 순차 실행한다. 각 OS의 결과는 서로
+대체하지 않으며, 실제로 실행한 OS와 환경을 명시한다.
+
+글꼴 파일을 저장소·배포 패키지·테스트 fixture에 넣기 전에 출처, 해당 파일과
+파생물의 라이선스 및 재배포 권한을 확인하고 라이선스가 요구하는 전문·저작권 고지를 함께
+제공한다. 해당되는 서드파티 리소스는 `THIRD_PARTY_LICENSES.md`에도 기록한다. 절차가 끝나지
+않은 글꼴은 배포하지 않는다. 로컬 설치·시각 검증에서 사용했다는 사실은 배포 권한이 아니다.
+
+일반 Rust 검증 명령은 위 최소 글꼴 격리 안에서 실행한다. 명령은 같은 checkout에서 동시에 실행하지 않는다.
 
 ~~~bash
 cargo nextest run --locked \
   --cargo-profile release-test \
-  --target-dir target/pr-review \
+  --target-dir "${rhwp_review_target_dir:?기본 작업공간에서 공용 target 경로를 먼저 고정하세요}" \
   --tests --test-threads <현재_환경에_맞는_값> --no-fail-fast
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 ~~~
 
-renderer 영향 PR의 Native Skia 공식 회귀 범위는 다음 3종이다.
+### CI와 같은 Native Skia 사전 검사
+
+렌더러·조판·글꼴 공급·Native 출력 경로 또는 해당 Skia 회귀를 바꾼 제출 후보는 같은 head의
+[CI 정의](../../../.github/workflows/ci.yml)에서 `Native Skia tests` 단계의 `release-test` 명령을 확인한다.
+최소 글꼴 환경에서 `native-skia` 라이브러리와 그 단계가 호출하는 통합 모듈을 모두 순차 실행한다.
+일반 nextest와 누락 그림·직접 PDF 집중 검사만 실행하면 `native-skia` 기능 전용 모듈이 빠질 수 있다.
+예를 들어 쪽별 인쇄 글꼴 준비를 바꾸면 `skia_native_glyph_replay`의 실제 PNG 연속 그림자 검사도 실행한다.
+
+검증 기록에 head·OS·글꼴 격리 조건과 각 모듈의 실행 건수·결과를 남긴다. 모듈이 0건을 실행했다면
+성공으로 집계하기 전에 `--prepare`로 현행 suite를 생성했는지, 모듈명 필터가 실제 suite를
+선택했는지 확인한다. 각 OS의 결과는 그 OS에서 수집한 항목에 적용한다. 변경이 여러 OS 전용 경로에
+걸치면 그 경로를 각 대상 OS에서 실행하거나 같은 head의 해당 OS CI 근거를 확인한다.
+4.3.0의 같은 head CI 재사용 조건은 그대로 적용한다.
+
+#### macOS의 Native Skia 실행
+
+위 macOS 절에 따라 CoreText에서 추가 설치 글꼴을 차단한 검증 프로세스 안에서 아래
+POSIX 명령을 실행한다. `sandbox-exec`를 사용한다면 `--prepare`와 Cargo를 모두 확인한
+프로필 안에서 실행한다. macOS 전용 `cfg`의 실제 수집 건수도 확인한다.
+
+#### Linux의 Native Skia 실행
+
+위 Ubuntu 예시처럼 `bwrap` 또는 검증한 격리 환경에서 글꼴 직접 탐색 경로와 Fontconfig 공급을
+제한한 뒤 아래 POSIX 명령을 실행한다. 배포판에 맞는 Fontconfig·FreeType 개발용 링크 파일도
+확인한다. Debian·Ubuntu는 `libfontconfig-dev`와 `libfreetype-dev`를 사용하며, 릴리스에 따라
+`libfontconfig1-dev`와 `libfreetype6-dev` 패키지명으로 제공될 수 있다. Linux 전용 검사가
+실제로 수집되는지 확인한다.
+
+#### macOS·Linux 공통 실행 명령
+
+격리 환경의 저장소 루트에서 실행한다. 이 명령과 아래 Windows 명령은 현재 CI 정의에서 동일한
+통합 모듈 목록을 읽는다. CI의 실행 형식이 바뀌면 실제 명령을 확인해서 전체 목록을 실행한다.
 
 ~~~bash
-cargo test --locked --profile release-test --target-dir target/pr-review --features native-skia --lib
-node scripts/run-rust-test.mjs issue_2225_missing_picture_placeholder -- \\
-  --cargo-profile release-test --target-dir target/pr-review --features native-skia
-node scripts/run-rust-test.mjs render_p37_direct_pdf_export -- \\
-  --cargo-profile release-test --target-dir target/pr-review --features native-skia
-# 최초 한 번의 .env.docker 준비는 개발 환경 안내를 따른다.
-docker compose --env-file .env.docker run --rm wasm
+(
+  set -e
+  export CARGO_TARGET_DIR="${rhwp_review_target_dir:?기본 작업공간에서 공용 target 경로를 먼저 고정하세요}"
+  rhwp_skia_cases="$(awk '
+    /^      - name: Native Skia tests$/ { step = 1 }
+    step && /^[[:space:]]+release-test\)$/ { profile = 1; next }
+    profile && /^[[:space:]]+;;$/ { exit }
+    profile && $1 == "node" && $2 == "scripts/run-rust-test.mjs" && $3 == "--cargo-test" { print $4 }
+  ' .github/workflows/ci.yml)"
+  test -n "$rhwp_skia_cases"
+  node scripts/rust-test-suite-manifest.mjs --prepare
+  cargo test --locked --profile release-test --features native-skia --lib
+  printf '%s\n' "$rhwp_skia_cases" | while IFS= read -r rhwp_skia_case; do
+    node scripts/run-rust-test.mjs --cargo-test "$rhwp_skia_case" -- \
+      --profile release-test --features native-skia || exit "$?"
+  done
+)
 ~~~
+
+#### Windows의 Native Skia 실행
+
+위 Windows 절에 따라 시스템 및 사용자 글꼴을 확인한 최소 글꼴 환경에서 PowerShell을 연다.
+아래 명령은 같은 검증용 target을 재사용한다. Windows 전용 DirectWrite 검사도 실제 수집되는지 확인한다.
+
+~~~powershell
+if (-not $rhwpReviewTargetDir) { throw '공용 target 경로를 먼저 고정하세요' }
+$env:CARGO_TARGET_DIR = $rhwpReviewTargetDir
+Remove-Item Env:RHWP_FONT_PATH -ErrorAction SilentlyContinue
+$workflow = Get-Content -Raw .github/workflows/ci.yml
+$nativeStep = [regex]::Match($workflow, '(?m)^      - name: Native Skia tests\r?$')
+if (-not $nativeStep.Success) { throw 'CI의 Native Skia 검사 단계를 찾지 못했습니다' }
+$releaseBlock = [regex]::Match($workflow.Substring($nativeStep.Index), '(?ms)^\s+release-test\)\r?\n(.*?)^\s+;;\r?$')
+if (-not $releaseBlock.Success) { throw 'Native Skia의 release-test 명령을 찾지 못했습니다' }
+$modulePattern = '(?m)^\s+node scripts/run-rust-test\.mjs --cargo-test ([a-z0-9_]+) --'
+$modules = [regex]::Matches($releaseBlock.Groups[1].Value, $modulePattern)
+if ($modules.Count -eq 0) { throw 'Native Skia 통합 모듈을 찾지 못했습니다' }
+node scripts/rust-test-suite-manifest.mjs --prepare
+if ($LASTEXITCODE -ne 0) { throw 'Rust suite 생성 실패' }
+cargo test --locked --profile release-test --features native-skia --lib
+if ($LASTEXITCODE -ne 0) { throw 'Native Skia 라이브러리 검사 실패' }
+foreach ($module in $modules) {
+  $case = $module.Groups[1].Value
+  node scripts/run-rust-test.mjs --cargo-test $case -- --profile release-test --features native-skia
+  if ($LASTEXITCODE -ne 0) { throw "Native Skia 통합 검사 실패 ($case)" }
+}
+~~~
+
+fresh WASM은 아래 환경별 경로 중 하나를 완료한다. Docker 설치 여부와 관계없이 Native Skia와
+WASM·브라우저·시각 검증의 적용 범위는 동일하다.
 
 `native-skia`가 Cargo feature이고 `skia`는 feature가 아니다. 따라서
 `cargo test --features native-skia skia --lib`의 `skia`는 test filter가 되어 전체 회귀를 실행하지 않는다.
@@ -451,8 +1013,81 @@ libtest 동시성을 현재 host에 맞춰 조정해야 하면 Cargo 옵션 뒤�
 
 개별 Rust 통합 fixture는 `tests/generated/regression_suite_*.rs`에 묶이므로, 이전처럼 파일명을
 `cargo test --test`에 직접 넘기지 않는다. `run-rust-test.mjs`가 manifest에서 실제 suite와 테스트
-필터를 해석한다. Docker 표준 WASM 경로가 없는 호스트에서는 개발 환경 안내의 `--no-opt` 진단 경로를
-사용하고, 검토 기록에 Docker 부재와 대체 명령을 함께 남긴다.
+필터를 해석한다.
+
+### 환경에 따른 fresh WASM 검증
+
+**Docker는 필수 설치 조건이 아니다.** Docker·Compose 명령과 daemon 접근이 정상인 환경에서는
+컨테이너 경로를, Docker 미설치·daemon 접근 불가·컨테이너 실행 제한 환경에서는 호스트 경로를 쓴다.
+Docker 설치·권한·daemon 설정 변경을 검증의 선행 의무로 만들지 않는다.
+
+| 환경 | 수행할 빌드 | 공용 캐시 |
+| --- | --- | --- |
+| Docker에서 공용 target 마운트·읽기/쓰기·hard-link 가능 | Compose `wasm` 서비스에 호스트 공용 target을 연결해 최적화 포함 빌드 | 호스트의 동일한 물리적 `target/pr-review` 재사용 |
+| Docker 실행 불가 | 해당 OS의 locked wrapper로 호스트에서 최적화 포함 빌드 | 기본 작업공간의 고정 `target/pr-review` 절대 경로 재사용 |
+| 원인 분리를 위한 `--no-opt` 실행 | 진단 결과로만 기록; 제출 전에는 위 두 경로 중 하나의 최적화 포함 빌드를 완료 | 해당 실행 환경의 기존 캐시 재사용 |
+
+Docker 사용 가능 여부는 `docker compose version`과 `docker info`의 성공으로 확인한다. CLI만
+설치되어 있거나 daemon 권한이 없는 상태를 사용 가능한 환경으로 기록하지 않는다. 호스트 경로는
+Rust의 `wasm32-unknown-unknown` target과 `wasm-pack`을 준비하며, 버전·옵션과 최적화 종료 결과를
+기록한다. 도구 준비·OS별 설명은 [개발 환경 가이드](../dev_environment_guide.md#wasm-빌드)를 따른다.
+
+**A. Docker에서 공용 캐시를 사용할 수 있는 환경 — Linux 등 POSIX 셸의 저장소 루트에서 실행:**
+
+~~~bash
+if [ ! -f .env.docker ]; then cp .env.docker.example .env.docker; fi
+mkdir -p "${rhwp_review_target_dir:?기본 작업공간에서 공용 target 경로를 먼저 고정하세요}"
+docker compose --env-file .env.docker run --rm \
+  --user "$(id -u):$(id -g)" \
+  --env HOST_UID="$(id -u)" --env HOST_GID="$(id -g)" \
+  --env CARGO_TARGET_DIR=/review-target \
+  --volume "${rhwp_review_target_dir}:/review-target" wasm
+~~~
+
+컨테이너의 `/review-target`는 **호스트의 기존 `target/pr-review`를 가리키는 마운트 경로**이며
+별도 target이나 캐시가 아니다. 호스트 UID/GID로 실행해 공용 캐시의 소유권도 유지한다.
+Compose 기본 설정의 `/build-target` named volume은 별도 캐시이므로 로컬 PR 검증에서는 위
+명령으로 `CARGO_TARGET_DIR`을 덮어쓴다. 옵션 없는 `docker compose ... run --rm wasm`을
+공용 캐시 재사용 명령으로 기록하지 않는다.
+
+Windows Docker Desktop 등의 bind mount에서 Cargo hard-link나 같은 공용 target 접근을
+지원하지 않으면 **아래 호스트 경로를 선택한다.** 별도 named volume으로 캐시를 분리하거나
+공유 target을 비우거나 옮겨 우회하지 않는다. 호스트와 컨테이너의 Cargo 작업도 동시에 실행하지 않는다.
+
+**B. Docker 실행 불가 환경 — Linux/macOS의 저장소 루트에서 실행:**
+
+~~~bash
+CARGO_TARGET_DIR="${rhwp_review_target_dir:?기본 작업공간에서 공용 target 경로를 먼저 고정하세요}" \
+  scripts/wasm-pack-locked.sh --target web --out-dir pkg
+~~~
+
+**B. Docker 실행 불가 환경 — Windows PowerShell의 저장소 루트에서 실행:**
+
+~~~powershell
+if (-not $rhwpReviewTargetDir) { throw '기본 작업공간에서 공용 target 경로를 먼저 고정하세요' }
+$rhwpPreviousTargetDir = $env:CARGO_TARGET_DIR
+try {
+    $env:CARGO_TARGET_DIR = $rhwpReviewTargetDir
+    .\scripts\wasm-pack-locked.ps1 --target web --out-dir pkg
+    if ($LASTEXITCODE -ne 0) { throw 'fresh WASM 빌드 실패' }
+    foreach ($artifact in @('rhwp.js', 'rhwp_bg.wasm', 'rhwp.d.ts', 'rhwp_bg.wasm.d.ts')) {
+        Copy-Item "pkg/$artifact" "rhwp-studio/public/$artifact" -Force -ErrorAction Stop
+    }
+} finally {
+    if ($null -eq $rhwpPreviousTargetDir) {
+        Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
+    } else {
+        $env:CARGO_TARGET_DIR = $rhwpPreviousTargetDir
+    }
+}
+~~~
+
+어느 경로든 종료 코드·source SHA와 `pkg/`의 실제 산출물을 확인한다. Studio가 읽는
+`rhwp-studio/public/`의 JS·WASM과 해시가 일치하는지 확인하고, 같은 fresh package로 해당
+브라우저 동작·Native/fresh WASM Visual Sweep을 완료한다. 컨테이너 빌드 성공만으로 이 검증을
+대신하지 않는다. 호스트에서 최적화까지 성공한 빌드도 정식 로컬 검증으로 인정하며 Docker를
+추가 실행할 필요는 없다. `--no-opt` 결과나 과거 package를 최종 fresh 산출물로 제출하지 않는다.
+최적화 실패 시 잔재·실행 프로세스·도구 환경을 조사해 보정한 뒤 다시 실행하며 검증을 생략하지 않는다.
 
 ## 4.3.1 새 HWP/HWPX fixture의 baseline 등록 — 코퍼스 래칫 일곱
 
@@ -473,7 +1108,7 @@ draft 해제 전에 코퍼스 래칫을 확인한다. 래칫은 일곱이고, �
 다섯을 한 번에 돌리는 필터다. `oracle_page_count` 도 함께 걸어 두면 쪽수 회귀를 같이 본다.
 
 ~~~bash
-cargo nextest run --locked --cargo-profile release-test --target-dir target/pr-review --tests --no-fail-fast -E \
+cargo nextest run --locked --cargo-profile release-test --target-dir "${rhwp_review_target_dir:?기본 작업공간에서 공용 target 경로를 먼저 고정하세요}" --tests --no-fail-fast -E \
  'test(/ir_field_sweep_does_not_regress|overflow_cell_lines_do_not_grow|off_canvas_does_not_grow|text_overlaps_do_not_grow|body_overflow_does_not_grow|oracle_page_count/)'
 ~~~
 
@@ -485,7 +1120,7 @@ cargo nextest run --locked --cargo-profile release-test --target-dir target/pr-r
 >
 > ~~~bash
 > python tools/clipping_gate.py --check tests/fixtures/clipping_baseline.tsv \
->   --exe target/release/rhwp
+>   --exe "${rhwp_review_target_dir:?공용 target 준비가 필요합니다}/release/rhwp"
 > # 출력 마지막 줄의 `ERR/누락` 과 `baseline없음` 을 반드시 읽는다.
 > ~~~
 
@@ -529,7 +1164,7 @@ cargo nextest run --locked --cargo-profile release-test --target-dir target/pr-r
 정답지를 추가했으면 픽스처를 재생성해 그 문서를 원장에 넣는다.
 
 ~~~bash
-python tools/oracle_page_count/regenerate.py --rhwp target/release-test/rhwp.exe
+python tools/oracle_page_count/regenerate.py --rhwp "${rhwp_review_target_dir:?기본 작업공간에서 공용 target 경로를 먼저 고정하세요}/release-test/rhwp.exe"
 ~~~
 
 모아 찍기(`printMethod` 4·5) 문서는 한/글이 한 장에 여러 쪽을 실으므로 이 축의 대상이
@@ -553,7 +1188,7 @@ python tools/oracle_page_count/regenerate.py --rhwp target/release-test/rhwp.exe
 ~~~bash
 RHWP_SECURITY_SWEEP_SAMPLES_JSON='["samples/issue6697/80550-agricultural-machinery-act-amendment.hwpx"]' \
   cargo nextest run --locked --cargo-profile release-test \
-  --target-dir target/pr-review --tests --no-fail-fast \
+  --target-dir "${rhwp_review_target_dir:?기본 작업공간에서 공용 target 경로를 먼저 고정하세요}" --tests --no-fail-fast \
   -E 'test(/security_corpus_regression/)'
 ~~~
 
@@ -570,7 +1205,7 @@ RHWP_SECURITY_SWEEP_SAMPLES_JSON='["samples/issue6697/80550-agricultural-machine
 ~~~bash
 RHWP_IR_SWEEP_DUMP=/tmp/ir_field_sweep_current.tsv \
   node scripts/run-rust-test.mjs ir_field_sweep_baseline -- \
-  --cargo-profile release-test --target-dir target/pr-review
+  --cargo-profile release-test --target-dir "${rhwp_review_target_dir:?기본 작업공간에서 공용 target 경로를 먼저 고정하세요}"
 diff -u tests/fixtures/ir_field_sweep_baseline.tsv /tmp/ir_field_sweep_current.tsv
 ~~~
 
@@ -594,7 +1229,7 @@ review 산출물이므로 수정하거나 stage하지 않는다.
 
 ~~~bash
 RHWP_OVERFLOW_CELL_DUMP=/tmp/overflow_cell_current.tsv \
-  cargo test --locked --profile release-test --target-dir target/pr-review \
+  cargo test --locked --profile release-test --target-dir "${rhwp_review_target_dir:?기본 작업공간에서 공용 target 경로를 먼저 고정하세요}" \
   --test overflow_cell_baseline -- --nocapture
 LC_ALL=C cat /tmp/overflow_cell_current.tsv.part??-of16 | \
   LC_ALL=C sort > /tmp/overflow_cell_current.tsv
@@ -627,33 +1262,30 @@ iframe RPC 완료 시점이나 기본 옵션이 바뀌면 fresh WASM build와 �
 embed E2E를 추가한다. 기본값 변경은 옵션을 생략한 smoke에서도 loadFile 완료와 페이지 수를 기록한다.
 
 ~~~bash
-# 최초 한 번의 .env.docker 준비는 개발 환경 안내를 따른다.
-docker compose --env-file .env.docker run --rm wasm
+# 위 환경별 경로 중 하나로 fresh WASM 빌드·Studio 동기화를 완료한 뒤 실행한다.
 VITE_URL=http://127.0.0.1:7700 npm --prefix rhwp-studio run e2e:embed
 ~~~
 
-대형 복합 변경 또는 승인된 전체 검증은 build, release lib, release-test, Native Skia 3종, fmt,
-diff check, clippy, doc test, TypeScript, npm test, 표준 Docker WASM build를 이 순서로 실행한다.
+대형 복합 변경 또는 승인된 전체 검증은 build, release lib, release-test, CI와 같은 Native Skia 사전 검사, fmt,
+diff check, clippy, doc test, TypeScript, npm test, 환경에 맞는 fresh WASM build를 이 순서로 실행한다.
+마지막 WASM 단계는 위 Docker 또는 호스트 경로 중 하나를 완료하며, Docker 사용 불가를 생략
+사유로 삼지 않는다.
 
 ~~~bash
-cargo build --locked --release --target-dir target/pr-review
-cargo test --locked --release --target-dir target/pr-review --lib
+cargo build --locked --release --target-dir "${rhwp_review_target_dir:?기본 작업공간에서 공용 target 경로를 먼저 고정하세요}"
+cargo test --locked --release --target-dir "${rhwp_review_target_dir:?기본 작업공간에서 공용 target 경로를 먼저 고정하세요}" --lib
 cargo nextest run --locked \
   --cargo-profile release-test \
-  --target-dir target/pr-review \
+  --target-dir "${rhwp_review_target_dir:?기본 작업공간에서 공용 target 경로를 먼저 고정하세요}" \
   --tests --test-threads <현재_환경에_맞는_값> --no-fail-fast
-cargo test --locked --profile release-test --target-dir target/pr-review --features native-skia --lib
-node scripts/run-rust-test.mjs issue_2225_missing_picture_placeholder -- \
-  --cargo-profile release-test --target-dir target/pr-review --features native-skia
-node scripts/run-rust-test.mjs render_p37_direct_pdf_export -- \
-  --cargo-profile release-test --target-dir target/pr-review --features native-skia
+# 위 'CI와 같은 Native Skia 사전 검사'의 라이브러리와 통합 모듈을 모두 실행한다.
 cargo fmt --all -- --check
 git diff --check
-cargo clippy --locked --all-targets --target-dir target/pr-review -- -D warnings
-cargo test --locked --doc --target-dir target/pr-review
+cargo clippy --locked --all-targets --target-dir "${rhwp_review_target_dir:?기본 작업공간에서 공용 target 경로를 먼저 고정하세요}" -- -D warnings
+cargo test --locked --doc --target-dir "${rhwp_review_target_dir:?기본 작업공간에서 공용 target 경로를 먼저 고정하세요}"
 (cd rhwp-studio && npx tsc --noEmit)
 npm --prefix rhwp-studio test
-docker compose --env-file .env.docker run --rm wasm
+# 이어서 위 환경별 fresh WASM 절의 Docker 또는 호스트 빌드 중 하나를 완료한다.
 ~~~
 
 각 명령은 앞 명령이 끝난 뒤 실행한다. 실패하면 뒤 명령으로 건너뛰어 전체 통과처럼 기록하지 않는다.
@@ -685,7 +1317,7 @@ git branch -D prN-merge-test
 ~~~
 
 merge가 시작되지 않았거나 Already up to date면 abort는 생략한다. 이 절은 simulation branch만 정리한다.
-fetch branch, review branch, docs-only branch, worktree, 검토 전용 target은 review 종료 뒤
+fetch branch, review branch, docs-only branch, worktree와 `output/pr-review` 전체의 불필요한 산출물은 review 종료 뒤
 [merge 후속 처리](post_merge.md)의 최종 종료 게이트에서 정리한다.
 
 ## 4.5 전체 Rust 회귀 sharding 실측

@@ -2,9 +2,6 @@ rel	hangul_pages	rhwp_pages_baseline	delta
 samples/2010-01-06.hwp	6	6	0
 samples/20250130-hongbo.hwp	4	4	0
 samples/80168_regulatory_analysis.hwp	157	157	0
-samples/KTX.hwp	27	27	0
-samples/SO-SUEOP.hwp	46	46	0
-samples/aift.hwp	74	74	0
 samples/atop-equation-01.hwp	1	1	0
 samples/basic/BlogForm_BookReview.hwp	1	1	0
 samples/basic/BlogForm_MovieReview.hwp	1	1	0
@@ -30,13 +27,6 @@ samples/draw-group.hwp	1	1	0
 samples/endnote-01.hwp	5	5	0
 samples/eq-01.hwp	1	1	0
 samples/equation-lim.hwp	1	1	0
-samples/exam_eng.hwp	8	8	0
-samples/exam_kor.hwp	20	20	0
-samples/exam_math.hwp	20	20	0
-samples/exam_math_8.hwp	1	1	0
-samples/exam_math_no.hwp	20	20	0
-samples/exam_science.hwp	4	4	0
-samples/exam_social.hwp	4	4	0
 samples/field-01-memo.hwp	3	3	0
 samples/field-01.hwp	3	3	0
 samples/float-stack-defer.hwp	2	2	0
@@ -55,8 +45,6 @@ samples/hwp3-sample11.hwp	151	151	0
 samples/hwp3-sample13-hwp5.hwp	3	3	0
 samples/hwp3-sample14-hwp5.hwp	11	11	0
 samples/hwp3-sample14.hwp	11	11	0
-samples/hwp3-sample16-hwp5.hwp	64	64	0
-samples/hwp3-sample16.hwp	64	64	0
 samples/hwp3-sample19-hwp5.hwp	2	2	0
 samples/hwp3-sample4-hwp5.hwp	36	36	0
 samples/hwp3-sample4.hwp	36	36	0
@@ -65,7 +53,6 @@ samples/hwp3-sample5-hwpx.hwpx	64	64	0
 samples/hwp3-sample5.hwp	64	64	0
 samples/hwp_table_test-m.hwp	3	3	0
 samples/hwp_table_test.hwp	3	3	0
-samples/hwpctl_API_v2.4.hwp	105	105	0
 samples/hwpctl_Action_Table__v1.1.hwp	16	16	0
 samples/hwpspec.hwp	178	178	0
 samples/hwpx/blank_hwpx.hwpx	1	1	0
@@ -92,9 +79,9 @@ samples/issue-505-equations.hwp	4	4	0
 samples/issue1663_coanchored_float_orphan.hwpx	2	2	0
 samples/issue1770_rowsplit_tolerance.hwpx	4	4	0
 samples/issue1835_tac_stale_height.hwp	3	3	0
+samples/issue1853_caption_precedes_body_split.hwpx	52	52	0
 samples/issue1893_clickhere_field_roundtrip.hwpx	1	1	0
 samples/issue1921/59043_regulatory_analysis.hwp	37	37	0
-samples/issue1949_giant_cell_nested_tables_perf.hwp	115	115	0
 samples/issue1950_hwp3_tab_charoffset.hwp	1	1	0
 samples/issue2004_cell_image_stack.hwp	8	8	0
 samples/issue2020/passport_application_lawgo.hwp	2	2	0
@@ -113,12 +100,13 @@ samples/issue2817/paper_anchor_infront_pic.hwpx	1	1	0
 samples/issue3239/evaluation_form_200dpi_scan.hwp	1	1	0
 samples/issue3257/webhangul_product_spec_v1.1.hwp	6	6	0
 samples/issue3460/svg_picture_repro.hwpx	3	3	0
-samples/issue3637/press_release_split_cell_nested_table.hwpx	12	13	1
+samples/issue3637/press_release_split_cell_nested_table.hwpx	12	12	0
 samples/issue3637/press_release_topbottom_float.hwpx	2	3	1
 samples/issue3765/zone_switch_ladder_understates_page.hwpx	2	2	0
 samples/issue3837/stored_vpos_rewind_form.hwp	4	4	0
 samples/issue4514/sample1-repro.hwp	46	46	0
 samples/issue4889/18098267_nested_fragment_origin.hwp	3	3	0
+samples/issue5792/2700727_animal_facility_standards.hwpx	6	6	0
 samples/issue_265.hwp	16	16	0
 samples/k-water-rfp.hwp	27	27	0
 samples/kps-ai.hwp	77	77	0
@@ -140,6 +128,7 @@ samples/pic-in-head-02.hwp	6	6	0
 samples/pic-in-table-01.hwp	22	22	0
 samples/pic2.hwp	2	2	0
 samples/pr-149.hwp	1	1	0
+samples/pr-1674.hwp	35	35	0
 samples/pua-test.hwp	1	1	0
 samples/re-01-hangul-only-empty-hancom.hwp	1	1	0
 samples/re-01-hangul-only-hancom.hwp	1	1	0
@@ -216,9 +205,7 @@ samples/table-complex.hwp	4	4	0
 samples/table-in-tbox.hwp	2	2	0
 samples/table-ipc.hwp	10	10	0
 samples/table-vpos-01.hwp	5	5	0
-samples/table_giant_cell_overfill.hwpx	48	47	-1
 samples/table_scattered_header_rowbreak.hwp	52	52	0
-samples/table_text_anchor_wrap.hwpx	3	3	0
 samples/tac-case-001.hwp	1	1	0
 samples/tac-case-002.hwp	1	1	0
 samples/tac-case-003.hwp	1	1	0
@@ -249,8 +236,27 @@ samples/task2243/156631374_taxi_press.hwpx	1	1	0
 samples/task2243/36382819_gyeoljae_pm_traffic.hwpx	3	3	0
 samples/task2243/36386907_gyeoljae_sewoon.hwpx	5	5	0
 samples/task2243/36395325_gyeoljae_consulting.hwpx	5	5	0
-samples/task2287/1342000_edu_curriculum_map.hwp	415	413	-2
 samples/task2430/1382000_domestic_violence_survey.hwp	39	39	0
 samples/task3236/issue3236_split_table.hwpx	2	2	0
 samples/text-align-2.hwp	1	1	0
 samples/text-align.hwp	1	1	0
+mydocs/pr/assets/issue7445/education-curriculum-map/1342000_edu_curriculum_map.hwp	415	415	0
+samples/issue6782/1480000-201900042-chemical-product-labeling-study.hwp	103	103	0
+samples/issue6795/1341000-201100013-cyber-university-application.hwp	45	45	0
+samples/rowbreak-problem-pages.hwpx	18	18	0
+samples/143E433F503322BD33.hwp	1	1	0
+samples/156636617_240617 2024년 5월 월간 수출입 현황(확정치).hwp	19	19	0
+samples/86712_regulatory_analysis.hwp	64	64	0
+samples/HWP5-nopassword-123456.hwpx	24	24	0
+samples/[2027] 온새미로 1 본교재.hwp	46	46	0
+samples/[2027] 온새미로 1 본교재.hwpx	46	46	0
+samples/issue1891/86712_regulatory_analysis.hwpx	64	64	0
+samples/task2070/1130000-201900011_D0150004-1-002_2017년기준 시장구조조사.hwp	315	315	0
+samples/복학원서.hwp	1	1	0
+samples/issue6712/중국어_2026년 8호 가정통신문_여름철 영유아 감염병 예방.hwp	2	2	0
+mydocs/pr/assets/issue7445/aift74/aift.hwp	74	74	0
+mydocs/pr/assets/issue7445/table-text-anchor-wrap/table_text_anchor_wrap.hwpx	3	3	0
+samples/issue6111/56345_regulatory_impact_analysis.hwp	21	21	0
+samples/SO-SUEOP.hwp	46	46	0
+samples/SO-SUEOP.hwpx	46	46	0
+samples/table_giant_cell_overfill.hwpx	48	48	0

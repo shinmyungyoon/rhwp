@@ -8,23 +8,30 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
 pub(crate) fn write_atomically(output: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_atomically_with_len(output, bytes).map(|_| ())
+}
+
+pub(crate) fn write_atomically_with_len(output: &Path, bytes: &[u8]) -> io::Result<usize> {
     write_atomically_with(output, bytes, |directory, from, to| {
         directory.rename(from, directory, to)
     })
 }
 
-fn write_atomically_with<F>(output: &Path, bytes: &[u8], replace: F) -> io::Result<()>
+fn write_atomically_with<F>(output: &Path, bytes: &[u8], replace: F) -> io::Result<usize>
 where
     F: FnOnce(&Dir, &Path, &Path) -> io::Result<()>,
 {
     let (directory, leaf) = output_directory(output)?;
     check_destination(&directory, &leaf)?;
     let (temp_path, mut temp) = create_sibling_temp(&directory)?;
-    if let Err(error) = write_and_sync(&mut temp, bytes) {
-        drop(temp);
-        let _ = directory.remove_file(&temp_path);
-        return Err(error);
-    }
+    let len = match write_and_sync(&mut temp, bytes).and_then(|()| temp.metadata()) {
+        Ok(metadata) => metadata.len() as usize,
+        Err(error) => {
+            drop(temp);
+            let _ = directory.remove_file(&temp_path);
+            return Err(error);
+        }
+    };
     drop(temp);
     if let Err(error) = check_destination(&directory, &leaf)
         .and_then(|()| replace(&directory, &temp_path, Path::new(&leaf)))
@@ -32,7 +39,7 @@ where
         let _ = directory.remove_file(&temp_path);
         return Err(error);
     }
-    Ok(())
+    Ok(len)
 }
 
 fn output_directory(output: &Path) -> io::Result<(Dir, OsString)> {

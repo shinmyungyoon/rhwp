@@ -1,9 +1,9 @@
-import type { DocumentPosition, CursorRect, LineInfo, CellPathEntry, NavContextEntry, CellBbox } from '@/core/types';
+import type { DocumentPosition, CursorRect, LineInfo, CellPathEntry, NavContextEntry, CellBbox, CellInfo } from '@/core/types';
 import type { WasmBridge } from '@/core/wasm-bridge';
 // [#2756] 셀 좌표 축 헬퍼는 command.ts 와 단일 정의를 공유한다(축 유도 복제 금지).
-import { cellAxisPath, type FocusedCellCursorGeometry } from './command';
+import { cellAxisPath, cellPathForEdit, type FocusedCellCursorGeometry } from './command';
 // 제외 셀 Set 의 키 형식은 조립하는 쪽과 조회하는 쪽이 반드시 같아야 한다 → 단일 정의.
-import { excludedCellKey } from './cell-block-format';
+import { excludedCellKey, includeMergedCells, positionInParentCell, selectCellIndicesInRange, withCellPathTarget, type CellBlockRange } from './cell-block-format';
 import type { CellSelectionPhase, CellSelectionPoint } from './cell-selection-phase';
 
 type CellSelectionReason = 'manual' | 'protected';
@@ -109,6 +109,7 @@ export class CursorState {
   private excludedCells = new Set<string>();
   /** 셀 선택 모드 시 표의 식별 정보 (sec/ppi/ci/dims) */
   private cellTableCtx: { sec: number; ppi: number; ci: number; rowCount: number; colCount: number; cellPath?: CellPathEntry[] } | null = null;
+  private selectionCellCache: { context: NonNullable<CursorState['cellTableCtx']>; cells: CellInfo[] } | null = null;
 
   // ─── F5 본문 블록 선택 모드 (#220) ────────────────────────
   private _blockSelectionMode = false;
@@ -119,6 +120,96 @@ export class CursorState {
   private selectedTableRef: { sec: number; ppi: number; ci: number; cellPath?: CellPathEntry[] } | null = null;
 
   constructor(private wasm: WasmBridge) {}
+
+  /** 실패한 명령의 논리 편집 상태. WASM handle과 파생 geometry는 복제하지 않는다. */
+  recoveryCheckpoint(): { restore(): void; unchanged(): boolean } {
+    const read = () => ({
+      position: this.position,
+      preferredX: this.preferredX,
+      atLineEnd: this.atLineEnd,
+      anchor: this.anchor,
+      fnAnchor: this.fnAnchor,
+      hfAnchor: this.hfAnchor,
+      _headerFooterMode: this._headerFooterMode,
+      _hfSectionIdx: this._hfSectionIdx,
+      _hfApplyTo: this._hfApplyTo,
+      _hfParaIdx: this._hfParaIdx,
+      _hfCharOffset: this._hfCharOffset,
+      _hfPreviewPage: this._hfPreviewPage,
+      _savedBodyPosition: this._savedBodyPosition,
+      _footnoteMode: this._footnoteMode,
+      _fnParaIdx: this._fnParaIdx,
+      _fnControlIdx: this._fnControlIdx,
+      _fnInnerParaIdx: this._fnInnerParaIdx,
+      _fnCharOffset: this._fnCharOffset,
+      _fnPageNum: this._fnPageNum,
+      _fnFootnoteIndex: this._fnFootnoteIndex,
+      _fnSectionIdx: this._fnSectionIdx,
+      _cellSelectionMode: this._cellSelectionMode,
+      _cellSelectionPhase: this._cellSelectionPhase,
+      _cellSelectionReason: this._cellSelectionReason,
+      cellAnchor: this.cellAnchor,
+      cellFocus: this.cellFocus,
+      cellTableCtx: this.cellTableCtx,
+      _blockSelectionMode: this._blockSelectionMode,
+      _expandPhase: this._expandPhase,
+      _tableObjectSelected: this._tableObjectSelected,
+      selectedTableRef: this.selectedTableRef,
+      _pictureObjectSelected: this._pictureObjectSelected,
+      selectedPictureRef: this.selectedPictureRef,
+      selectedPictureRefs: this.selectedPictureRefs,
+      excludedCells: [...this.excludedCells],
+    });
+    const saved = structuredClone(read());
+    const signature = JSON.stringify(saved);
+    return {
+      restore: () => {
+        const state = structuredClone(saved);
+        this.position = state.position;
+        this.preferredX = state.preferredX;
+        this.atLineEnd = state.atLineEnd;
+        this.anchor = state.anchor;
+        this.fnAnchor = state.fnAnchor;
+        this.hfAnchor = state.hfAnchor;
+        this._headerFooterMode = state._headerFooterMode;
+        this._hfSectionIdx = state._hfSectionIdx;
+        this._hfApplyTo = state._hfApplyTo;
+        this._hfParaIdx = state._hfParaIdx;
+        this._hfCharOffset = state._hfCharOffset;
+        this._hfPreviewPage = state._hfPreviewPage;
+        this._savedBodyPosition = state._savedBodyPosition;
+        this._footnoteMode = state._footnoteMode;
+        this._fnParaIdx = state._fnParaIdx;
+        this._fnControlIdx = state._fnControlIdx;
+        this._fnInnerParaIdx = state._fnInnerParaIdx;
+        this._fnCharOffset = state._fnCharOffset;
+        this._fnPageNum = state._fnPageNum;
+        this._fnFootnoteIndex = state._fnFootnoteIndex;
+        this._fnSectionIdx = state._fnSectionIdx;
+        this._cellSelectionMode = state._cellSelectionMode;
+        this._cellSelectionPhase = state._cellSelectionPhase;
+        this._cellSelectionReason = state._cellSelectionReason;
+        this.cellAnchor = state.cellAnchor;
+        this.cellFocus = state.cellFocus;
+        this.cellTableCtx = state.cellTableCtx;
+        this._blockSelectionMode = state._blockSelectionMode;
+        this._expandPhase = state._expandPhase;
+        this._tableObjectSelected = state._tableObjectSelected;
+        this.selectedTableRef = state.selectedTableRef;
+        this._pictureObjectSelected = state._pictureObjectSelected;
+        this.selectedPictureRef = state.selectedPictureRef;
+        this.selectedPictureRefs = state.selectedPictureRefs;
+        this.excludedCells = new Set(state.excludedCells);
+        this.focusedGeometryValid = false;
+        this.focusedGeometryRevision = null;
+        this.preparedFocusedGeometry = null;
+        this.updateRect(true);
+      },
+      unchanged: () => JSON.stringify(read()) === signature,
+    };
+  }
+
+
 
   // ─── Selection (선택 영역) ──────────────────────────────
 
@@ -1292,26 +1383,32 @@ export class CursorState {
   selectAllInCell(): boolean {
     if (!this.isInCell()) return false;
     const pos = this.position;
-    const { sectionIndex: sec, parentParaIndex: ppi, controlIndex: ci, cellIndex: cei, cellPath } = pos;
-    if (ppi === undefined) return false;
-    // 글상자(1-depth)는 flat 축, 표 셀·중첩은 경로 기반 — moveToCellByIndex 와 같은 규약.
-    const useCellPath = (cellPath?.length ?? 0) > 1 || ((cellPath?.length ?? 0) > 0 && !this.isInTextBox());
+    const { sectionIndex: sec, parentParaIndex: ppi } = pos;
+    if (ppi === undefined) throw new Error('셀 편집 대상의 부모 문단이 없습니다.');
     try {
+      const cellPath = cellPathForEdit(pos);
+      const outer = cellPath[0];
+      // 글상자(1-depth)는 flat 조회 규약을 보존하되 선택 주소는 같은 경로를 가진다.
+      const useCellPath = cellPath.length > 1 || !this.isInTextBox();
       const paraCount = useCellPath && cellPath
         ? this.wasm.getCellParagraphCountByPath(sec, ppi, JSON.stringify(cellPath))
-        : this.wasm.getCellParagraphCount(sec, ppi, ci!, cei!);
-      const lastCpi = Math.max(0, paraCount - 1);
-      const pathAtCpi = (cpi: number): CellPathEntry[] | undefined => cellPath
-        ? cellPath.map((e, i) => i < cellPath.length - 1 ? e : { ...e, cellParaIndex: cpi })
-        : cellPath;
+        : this.wasm.getCellParagraphCount(sec, ppi, outer.controlIndex, outer.cellIndex);
+      if (!Number.isSafeInteger(paraCount) || paraCount < 1) {
+        throw new Error('셀 편집 대상에 문단이 없습니다.');
+      }
+      const lastCpi = paraCount - 1;
+      const pathAtCpi = (cpi: number): CellPathEntry[] =>
+        cellPath.map((e, i) => i < cellPath.length - 1 ? e : { ...e, cellParaIndex: cpi });
       const lastPath = pathAtCpi(lastCpi);
       const lastLen = lastPath && useCellPath
         ? this.wasm.getCellParagraphLengthByPath(sec, ppi, JSON.stringify(lastPath))
-        : this.wasm.getCellParagraphLength(sec, ppi, ci!, cei!, lastCpi);
+        : this.wasm.getCellParagraphLength(sec, ppi, outer.controlIndex, outer.cellIndex, lastCpi);
       const atCpi = (cpi: number, charOffset: number): DocumentPosition => ({
         ...pos,
         paragraphIndex: cpi,
-        cellParaIndex: cpi,
+        controlIndex: outer.controlIndex,
+        cellIndex: outer.cellIndex,
+        cellParaIndex: cellPath.length === 1 ? cpi : outer.cellParaIndex,
         charOffset,
         cellPath: pathAtCpi(cpi),
       });
@@ -1324,7 +1421,8 @@ export class CursorState {
       return true;
     } catch (e) {
       console.warn('[CursorState] selectAllInCell 실패:', e);
-      return false;
+      // false는 상위 단축키에서 본문 전체 선택으로 이어진다. 잘못된 셀은 확장하지 않는다.
+      throw e;
     }
   }
 
@@ -1347,7 +1445,7 @@ export class CursorState {
   // ─── 캐럿 좌표 갱신 ───────────────────────────────────
 
   /** WASM에서 캐럿 좌표를 갱신한다 */
-  updateRect(): void {
+  updateRect(strict = false): void {
     try {
       // 머리말/꼬리말 편집 모드
       if (this._headerFooterMode !== 'none') {
@@ -1410,6 +1508,7 @@ export class CursorState {
       // WASM 결과가 hitTest의 cursorRect와 페이지가 다르면 잘못된 좌표 → 폴백
       if (this.rect && this.position.cursorRect &&
           this.rect.pageIndex !== this.position.cursorRect.pageIndex) {
+        if (strict) throw new Error('복구한 커서 페이지를 확인할 수 없습니다.');
         console.warn('[CursorState] 캐럿 페이지 불일치 (WASM=%d, hitTest=%d) → hitTest 폴백',
           this.rect.pageIndex, this.position.cursorRect.pageIndex);
         this.rect = { ...this.position.cursorRect };
@@ -1418,6 +1517,7 @@ export class CursorState {
       this.focusedGeometryRevision = null;
     } catch (e) {
       this.invalidateFocusedCellCursorGeometry();
+      if (strict) throw e;
       // getCursorRect 실패 시 hitTest에서 전달된 cursorRect 폴백
       const pos = this.position;
       if (pos.cursorRect) {
@@ -1479,6 +1579,7 @@ export class CursorState {
     this.cellFocus = null;
     this.excludedCells.clear();
     this.cellTableCtx = null;
+    this.invalidateSelectionCellCache();
   }
 
   /** 셀 선택 단계를 반환한다. */
@@ -1572,10 +1673,16 @@ export class CursorState {
   expandCellSelection(deltaRow: number, deltaCol: number): void {
     if (!this._cellSelectionMode || !this.cellFocus || !this.cellTableCtx) return;
     const { rowCount, colCount } = this.cellTableCtx;
-    this.cellFocus = {
-      row: Math.max(0, Math.min(rowCount - 1, this.cellFocus.row + deltaRow)),
-      col: Math.max(0, Math.min(colCount - 1, this.cellFocus.col + deltaCol)),
-    };
+    const { row, col } = this.cellFocus;
+    const cell = this.readCellSelectionCells()?.find((candidate) =>
+      row >= candidate.row && row < candidate.row + Math.max(1, candidate.rowSpan) &&
+      col >= candidate.col && col < candidate.col + Math.max(1, candidate.colSpan));
+    let nextRow = row + deltaRow;
+    let nextCol = col + deltaCol;
+    if (cell && deltaRow !== 0) nextRow = deltaRow > 0 ? cell.row + Math.max(1, cell.rowSpan) : cell.row - 1;
+    if (cell && deltaCol !== 0) nextCol = deltaCol > 0 ? cell.col + Math.max(1, cell.colSpan) : cell.col - 1;
+    if (nextRow < 0 || nextRow >= rowCount || nextCol < 0 || nextCol >= colCount) return;
+    this.cellFocus = { row: nextRow, col: nextCol };
   }
 
   /** 셀 선택 모드인가? */
@@ -1765,8 +1872,8 @@ export class CursorState {
     }
   }
 
-  /** 선택된 셀 범위를 반환한다 (정렬된 start/end). */
-  getSelectedCellRange(): { startRow: number; startCol: number; endRow: number; endCol: number } | null {
+  /** 시작점과 포커스가 가리킨 격자 범위. 행·열 구조 명령의 대상 판정에 쓴다. */
+  getCellSelectionAnchorRange(): CellBlockRange | null {
     if (!this._cellSelectionMode || !this.cellAnchor || !this.cellFocus) return null;
     return {
       startRow: Math.min(this.cellAnchor.row, this.cellFocus.row),
@@ -1774,6 +1881,45 @@ export class CursorState {
       endRow: Math.max(this.cellAnchor.row, this.cellFocus.row),
       endCol: Math.max(this.cellAnchor.col, this.cellFocus.col),
     };
+  }
+
+  invalidateSelectionCellCache(): void {
+    this.selectionCellCache = null;
+  }
+
+  private readCellSelectionCells(): CellInfo[] | null {
+    if (!this.cellTableCtx) return null;
+    if (this.selectionCellCache?.context === this.cellTableCtx) return this.selectionCellCache.cells;
+    const { sec, ppi, ci, cellPath } = this.cellTableCtx;
+    const path = cellPath && cellPath.length > 1 ? cellPath : undefined;
+    try {
+      const { cellCount } = path
+        ? this.wasm.getTableDimensionsByPath(sec, ppi, JSON.stringify(path))
+        : this.wasm.getTableDimensions(sec, ppi, ci);
+      if (!Number.isInteger(cellCount) || cellCount < 1) return null;
+      const cells = Array.from({ length: cellCount }, (_, index) => path
+        ? this.wasm.getCellInfoByPath(sec, ppi, JSON.stringify(withCellPathTarget(path, index)))
+        : this.wasm.getCellInfo(sec, ppi, ci, index));
+      this.selectionCellCache = { context: this.cellTableCtx, cells };
+      return cells;
+    } catch {
+      return null;
+    }
+  }
+
+  getResolvedCellSelection(): { range: CellBlockRange; cellIndices: number[]; cells: CellInfo[] } | null {
+    const anchors = this.getCellSelectionAnchorRange();
+    if (!anchors) return null;
+    const cells = this.readCellSelectionCells();
+    if (!cells) return { range: anchors, cellIndices: [], cells: [] };
+    const range = includeMergedCells(anchors, cells);
+    const cellIndices = selectCellIndicesInRange(cells.length, (index) => cells[index], range, this.excludedCells);
+    return { range, cellIndices, cells };
+  }
+
+  /** 병합 셀의 전체 범위를 포함하는 선택 영역. */
+  getSelectedCellRange(): CellBlockRange | null {
+    return this.getResolvedCellSelection()?.range ?? null;
   }
 
   /** 제외된 셀 목록을 반환한다. */
@@ -1857,25 +2003,7 @@ export class CursorState {
     const { sec, ppi, cellPath } = this.selectedTableRef;
 
     if (cellPath && cellPath.length > 1) {
-      // 중첩 표 객체 선택 → 외부 셀로 이동 (한 단계 위)
-      // [Task #919] 글상자 안 표였으면 (가장 바깥이 글상자 = isTextBox) 유지.
-      const wasInTextBox = this.position.isTextBox === true;
-      const outerPath = cellPath.slice(0, -1);
-      const lastOuter = outerPath[outerPath.length - 1];
-      // outerPath.length === 1 이고 글상자였으면 isTextBox 유지 → 다음 Esc 시
-      // 글상자 객체 선택으로 전이 가능
-      const stillInTextBox = wasInTextBox && outerPath.length === 1;
-      this.position = {
-        sectionIndex: sec,
-        paragraphIndex: lastOuter.cellParaIndex,
-        charOffset: 0,
-        parentParaIndex: ppi,
-        controlIndex: outerPath[0].controlIndex,
-        cellIndex: lastOuter.cellIndex,
-        cellParaIndex: lastOuter.cellParaIndex,
-        cellPath: outerPath,
-        isTextBox: stillInTextBox ? true : undefined,
-      };
+      this.position = positionInParentCell(sec, ppi, cellPath, this.position.isTextBox);
     } else {
       // 단일 표 객체 선택 → 표 밖으로 이동
       const paraCount = this.wasm.getParagraphCount(sec);
@@ -2015,6 +2143,41 @@ export class CursorState {
     if (!this.selectedPictureRef) return;
     const outside = this.positionOutsideSelectedPicture();
     if (outside) this.position = outside;
+    this.exitPictureObjectSelection();
+    this.updateRect();
+  }
+
+  /** Esc는 선택 개체의 원래 편집 컨테이너로 복귀한다. 삭제·붙여넣기의 인접 문단 착지와 구분한다. */
+  returnToSelectedObjectOwner(): void {
+    const ref = this.selectedPictureRef;
+    if (!ref) return;
+    // 머리말·각주 모드는 이미 해당 컨테이너의 커서를 보존하고 있다.
+    if (!ref.headerFooter && !ref.noteRef) {
+      const path = ref.cellPath?.map(entry => ({ ...entry }));
+      if (path?.length) {
+        const last = path[path.length - 1];
+        this.position = {
+          sectionIndex: ref.sec,
+          paragraphIndex: last.cellParaIndex,
+          charOffset: 0,
+          parentParaIndex: ref.ppi,
+          controlIndex: path[0].controlIndex,
+          cellIndex: last.cellIndex,
+          cellParaIndex: last.cellParaIndex,
+          cellPath: path,
+          isTextBox: this.position.isTextBox,
+        };
+      } else if (ref.cellIdx !== undefined && ref.outerTableControlIdx !== undefined) {
+        this.position = {
+          sectionIndex: ref.sec, paragraphIndex: ref.cellParaIdx ?? 0, charOffset: 0,
+          parentParaIndex: ref.ppi, controlIndex: ref.outerTableControlIdx,
+          cellIndex: ref.cellIdx, cellParaIndex: ref.cellParaIdx ?? 0,
+        };
+      } else {
+        this.position = { sectionIndex: ref.sec, paragraphIndex: ref.ppi, charOffset: 0 };
+      }
+    }
+    this.clearSelection();
     this.exitPictureObjectSelection();
     this.updateRect();
   }

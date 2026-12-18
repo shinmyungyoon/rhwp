@@ -1,3 +1,12 @@
+//! 관계형·고정형: 저장 vpos 되감김의 쪽 소속과 독립 Print 전체 쪽수.
+//! 주석 갱신: 2026-11-21T14:06:28+00:00.
+//! 직전 파일 변경 커밋(커미터): 2026-10-13T20:06:29+09:00,
+//! bd3a2b9cf879857a15e75476c79e9bc92067b57e (Git에서 확인).
+//! 2026-11-21, PDFium Print 96 DPI, 색상 경계 보정 전 반경 2px 실루엣 raw:
+//! 4·5쪽 Native/fresh WASM 각각 100.00%; 전체 315쪽 전쪽 최저 각각 98.40%.
+//! 근거: mydocs/pr/assets/issues7754_7765/market-source7/README.md.
+//! 독립 Print: pdf/issue7755/market-2017-manual-print-2024.pdf.
+//!
 //! [#6761] 문단 경계의 저장 `vpos` 되감김을 분할 경로가 쪽 경계로 쓰지 않는다.
 //!
 //! # 무엇이 깨져 있었나
@@ -17,7 +26,7 @@
 //!
 //! # 독립 기대값 — 한/글 정본
 //!
-//! `pdf/task2070/1130000-201900011_D0150004-1-002_2017년기준 시장구조조사-2022.pdf`
+//! `pdf/issue7755/market-2017-manual-print-2024.pdf`
 //! (315쪽, 이 문서의 정본)에서 그 두 줄은 **5쪽 첫 두 줄**이다.
 //!
 //! ```text
@@ -26,13 +35,8 @@
 //!   정본 p5 둘째 줄    '제1절 산업집중률의 현황과 추이…'  249.8 px
 //! ```
 //!
-//! # 반례 — 되감김이라고 다 쪽 경계는 아니다
-//!
-//! `stored_vpos_rewinds` 는 값이 **줄기만 하면** 참이라 같은 쪽 안의 부분 후퇴도 포함한다.
-//! `samples/task2287/1342000_edu_curriculum_map.hwp` 는 표 아래 주석이 앞 문단보다 위에서
-//! 시작한다(`pi=219 70880 -> pi=220 66140`). 쪽 경계의 되감김은 **쪽 상단 띠에서 다시
-//! 시작**하므로, 앞 값에 쓰는 `> 5000` 의 거울로 새 값에 `<= 5000` 을 요구한다. 그 조건이
-//! 없으면 이 문서가 413 -> 414쪽이 되어 정본(415쪽) 오프셋 정렬이 깨진다(`#7226` 핀).
+//! 교육과정의 부분 후퇴 반례를 총413쪽으로만 고정했던 검사는 독립415쪽과 달라
+//! #7445로 이관했다. 다른 원본의 본문 소속을 직접 검사하는 아래 MARKET 검사는 유지한다.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -41,11 +45,9 @@ use std::path::Path;
 use rhwp::document_core::DocumentCore;
 use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 
-/// 되감김이 쪽 경계인 문서. 정본은 `pdf/task2070/…-2022.pdf`(315쪽).
+/// 되감김이 쪽 경계인 문서. 정본은 위의 수동 한컴 Print(315쪽).
 const SAMPLE_MARKET: &str =
     "samples/task2070/1130000-201900011_D0150004-1-002_2017년기준 시장구조조사.hwp";
-/// 반례 — 같은 쪽 안의 부분 후퇴가 있는 문서. 정본 415쪽, 1..144쪽 오프셋 0.
-const SAMPLE_EDU: &str = "samples/task2287/1342000_edu_curriculum_map.hwp";
 
 fn core(sample: &str) -> DocumentCore {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(sample);
@@ -96,7 +98,11 @@ fn body_bottom(root: &RenderNode) -> f64 {
 #[test]
 fn stored_rewind_paragraph_starts_the_next_page() {
     let core = core(SAMPLE_MARKET);
-    // 전체 쪽수 전제만 #7445로 이관하고 본문 되감김 검사는 유지한다.
+    assert_eq!(
+        core.page_count(),
+        315,
+        "전쪽 시각 검증 뒤 독립 Print 쪽수와 본문 소속을 함께 복원한다"
+    );
 
     let p4 = core.build_page_render_tree(3).expect("4쪽 렌더 트리").root;
     let bottom = body_bottom(&p4);
@@ -130,14 +136,4 @@ fn stored_rewind_paragraph_starts_the_next_page() {
     );
 }
 
-/// 반례 — 같은 쪽 안의 부분 후퇴는 쪽을 끊지 않는다.
-#[test]
-fn partial_retreat_inside_a_page_does_not_break() {
-    let core = core(SAMPLE_EDU);
-    assert_eq!(
-        core.page_count(),
-        413,
-        "쪽 상단 재시작이 아닌 부분 후퇴(pi=219 70880 -> pi=220 66140)에서 쪽을 끊으면 \
-         이 문서가 414쪽이 되어 정본(415쪽) 1..144쪽 오프셋 0 정렬이 깨진다"
-    );
-}
+// 범위 밖 교육과정의 이관은 유지한다. 이 문서의 전체 쪽수는 #7755에서 복원했다.

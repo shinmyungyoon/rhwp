@@ -2,7 +2,7 @@
 kind: canonical
 status: active
 canonical: mydocs/manual/github_operations.md
-last_verified: 2026-09-14
+last_verified: 2026-11-05
 ---
 
 # GitHub 저장소 운영 매뉴얼
@@ -20,7 +20,11 @@ roundtrip을 시작하지 않으며, Oracle advisory도 devel push를 구독하�
 없다는 이유로 병합 후 Full CI를 실행하거나 수동으로 재실행하지 않는다.
 
 `devel` push에서는 `Refresh nextest target duration data`가 실행 시간 메타데이터만 갱신한다.
-성공 PR CI의 정확한 head 또는 완전한 linear review-only 후행 변경을 확인한 후보에서 B/C/D
+단, PR CI의 trigger 생략 경로와 `AGENTS.md`, `CLAUDE.md`, `llms.txt`, 일반 `mydocs/**`만
+바뀐 push는 경로 필터로 생략한다. `mydocs/tech/canvaskit-parity-implementation.md`와
+`mydocs/tech/text-ir-v2.md`는 PR CI와 동일하게 렌더링 계약 문서로 분류해 실행한다.
+문서와 코드가 섞인 push 및 `devel`의 명시적인 `workflow_dispatch`는 계속 실행한다.
+성공 PR CI의 정확한 head 또는 완전한 linear review-only 후행 변경을 확인한 후보에서 B/C/D/E
 실측을 읽는다. artifact의 run/repository/head/PR/tested merge와 worker별 실제 attempt를
 검증하므로 lint만 재실행한 attempt 2에서도 성공 worker attempt 1의 실측을 사용할 수 있다.
 증거 누락·만료·불일치는 갱신 보류이며 검증 CI fallback이 아니다. 기록은
@@ -39,6 +43,30 @@ issue close 자동화는 업무 메타데이터 처리로 유지한다. release 
 push trigger 제거와 새 duration workflow는 해당 변경의 devel 병합부터 적용된다. 반면
 CI Impact Policy Controller의 `pull_request_target`/`workflow_run` 배선 변경은 기본 branch
 main에 정상 release된 뒤 활성화된다. policy 모듈은 live base에서 로드하므로 이를 구분해 보고한다.
+
+## Archive 분산과 로컬 실행 (#8267)
+
+기본 Rust CI의 A(lib)는 빌드 checkout에서 라이브러리 테스트를 직접 실행한다.
+A의 후속 required check는 별도 checkout 없이 예상 runnable 수와 실제 실행 수를 대조하고
+`shard-count-a-1`을 게시한다. A 테스트가 실패하면 빌드와 테스트가 있는 job을 함께 재실행한다.
+B/C/D/E(integration)는 고정 duration policy와 현재 source manifest로 대상을 배정하고,
+그룹별 archive를 별도 worker에서 실행한다. 전체 집계는 다섯 그룹의 예상·실제 실행 수를 각각 대조한다. Worker timeout은 60분이고,
+archive builder는 checkout·setup 시간을 포함해 `release-test:60`·`release:60`분을 사용한다.
+Lint·Proptest는 45분, Frontend package는 60분이다. PR #8548에서 관측한 checkout 8–24분과
+후속 검사가 기존 20·30분 job 상한에 함께 계상되는 문제를 반영한 유한 상한이며,
+Cargo profile·검사 명령·assertion·required check는 그대로 유지한다. 정상 소요시간 목표는 아니다.
+
+로컬 전체 검증은 기존 `cargo nextest run --cargo-profile release-test --target-dir target/pr-review
+--tests --test-threads 12 --no-fail-fast`를 그대로 사용한다. 분할 자체를 재현할 때만
+`node scripts/rust-test-suite-manifest.mjs --prepare` 이후 Cargo metadata를
+`scripts/select-nextest-archive-targets.mjs --group integration-e --policy <policy.json>
+--manifest tests/suites/manifest.json`에 전달한다. B/C/D도 같은 방식이다.
+Duration 갱신기는 새 B/C/D/E 네 실측을 소비하며, 이전 B/C/D 세 실측은 trusted Jobs API에
+E caller가 없는 과거 실행임을 확인한 경우에만 구 layout으로 읽는다. 새 layout에서 E 누락은 실패다.
+
+루트 `AGENTS.md`·`CLAUDE.md`만 added/modified한 PR은 다섯 workflow의 review-only fast-pass와
+trusted policy가 같은 규칙을 사용한다. 코드·workflow와 함께 변경하거나 rename·삭제하면 이
+루트 문서 허용 항목으로 우회할 수 없다. [정확한 허용 범위](pr_review/review_only_fast_pass.md)를 따른다.
 
 ## 1. 목적과 범위
 
@@ -93,29 +121,57 @@ required check나 권한 변경을 단순 YAML 수정으로 취급하는 것도 
 7. **적용과 완료를 구분한다.** merge나 설정 변경은 적용일 뿐이다. 예상 event에서 기대한 run 또는
    no-run, required check, 비용·시간, 부작용과 rollback 가능성을 확인해야 완료다.
 
-### 2.3 이슈 폼 선택값의 자동 라벨링 (#7447)
+### 2.3 이슈 폼·자유 형식 보고서의 자동 라벨링 (#7447)
 
 `.github/ISSUE_TEMPLATE/`의 4개 폼은 사용 경로를 수집한다.
-`.github/workflows/issue-form-labels.yml`은 `issues.opened`와 본문이 바뀐 `issues.edited`에서
+`.github/workflows/issue-form-labels.yml`은 `issues.opened`와 본문·제목이 바뀐 `issues.edited`에서
 Studio → `rhwp-studio`, CLI → `cli`, 브라우저 확장 → `browser-extension`,
-라이브러리/API → `api`, MCP → `mcp`를 추가한다. OS·문서 형식·증상은 본문 정보로만 남긴다.
+라이브러리/API → `api`, MCP → `mcp`를 추가한다. 기존 완전한 폼의 기본 유형 라벨은 폼이
+담당한다. `Studio — 설명`, `CLI(native)`처럼 알려진 선택값 뒤에 설명을 붙인 경우도 단일
+사용 경로가 명확하면 처리한다. 복수 경로, 중복 필드, 여러 폼의 필수 필드가 섞이면 보류한다.
+
+자유 형식·GitHub API 등록 이슈에는 다음의 제한된 근거를 추가로 사용한다.
+
+- 제목에 명시한 Studio·CLI·브라우저 확장·API·MCP 또는 본문에 명시한
+  `rhwp-studio/`, `rhwp-chrome/`, `rhwp-firefox/`, `@rhwp/core`, `@rhwp/editor` 경로다.
+  여러 경로가 충돌하면 사용 경로만 보류한다. GitHub API로 등록했다는 사실은 `api` 근거가 아니다.
+  Visual Studio·Visual Studio Code·Android Studio라는 다른 IDE 이름은 Studio 근거에서 제외하되,
+  별도의 `[studio]` 표시나 `rhwp-studio/` 경로가 있으면 독립적인 근거로 사용한다.
+- 제목 선두의 `[Bug]`·`bug:`, `[Feature]`·`enhancement:`, `[Docs]`, `[Test]` 같은
+  명시적 유형을 각각 `bug`, `enhancement`, `documentation`, `test`로 대응한다.
+  같은 뜻의 한국어 표시도 지원한다. 서로 다른 유형 표시가 겹치면 유형 분류를 보류한다.
+  `[API]` 제목의 `API가 없다`와 본문의 별도 `제안하는 API입니다` 문장이 함께 있으면
+  미지원 API 제안으로 보고 `enhancement`를 선택한다. 저장 언급만으로 직렬화 결함을 추정하지 않는다.
+- 명확한 bug·enhancement 제목에서 글꼴·폰트·font를 명시하면 `font`, 조판·렌더링·rendering을
+  명시하면 `rendering`을 추가할 수 있다. 일반 본문 단어, OS, 문서 형식, 샘플 출처·생성 도구,
+  재현되지 않은 결함은 추정 분류하지 않는다. 명시적 유형이 없는 테스트·샘플 조사는 수동으로 남긴다.
+- 기존 사용 경로·유형 결정과 다른 자유 형식 추론은 보류한다. 완전한 폼의 명시적인 사용 경로
+  변경은 종전대로 추가 전용이다. 알 수 없는 폼 선택값을 제목·본문의 다른 언급으로 덮어쓰지 않는다.
+  완전한 폼의 미지원·복수 사용 경로와 중복·혼합 폼 구조는 유형·영역 추론도 수행하지 않는다.
+  불완전한 폼은 사용 경로를 보류하되 제목에 독립적으로 명시한 유형·영역은 분류할 수 있다.
 
 - **추가 전용**이다. Studio → CLI로 응답을 바꿔도 기존 Studio 라벨은 남는다.
   기존 라벨의 소유자를 추정해 삭제하지 않으며 잘못된 분류는 메인터너가 수동 정리한다.
 - 이슈 이벤트 이력에 제거된 기록이 있는 라벨은 재실행·응답 수정으로도 다시 붙이지 않는다.
   다시 필요하면 메인터너가 직접 추가한다. 자동화별 소유권 기록이나 자동 댓글은 만들지 않는다.
-- 최신 본문·라벨과 전체 제거 이력을 읽으며, 허용된 라벨이 저장소에 없으면 경고하고 건너뛴다.
-  일반 본문·알 수 없는 선택값은 건너뛰고 새 라벨은 생성하지 않는다.
+- 최신 제목·본문·라벨과 전체 제거 이력을 읽으며, 허용된 라벨이 저장소에 없으면 해당 라벨을
+  경고하고 건너뛴다. 독립적으로 판단된 다른 라벨은 처리할 수 있으며 새 라벨은 생성하지 않는다.
 - GitHub 응답은 수정 가능한 Markdown이므로 폼 출처 인증으로 취급하지 않는다. 알려진 폼의
-  제목 구조를 복사한 본문도 같은 입력으로 처리되지만 부여 가능한 라벨은 위 5개로 제한된다.
-- 본문을 실행하거나 로그에 출력하지 않는다. checkout 없이 SHA 고정 github-script와
+  제목 구조를 복사한 본문도 같은 입력으로 처리되지만 부여 가능한 라벨은 위 11개로 제한된다.
+- 코드 블록·인용·HTML 주석·URL은 근거에서 제외한다. 제목·본문을 실행하거나 로그에 출력하지 않는다.
+  `ambiguous-form`, `ambiguous-surface`, `ambiguous-kind`, `unknown-form-surface`, `incomplete-form`,
+  `no-surface-evidence`, `no-kind-evidence`, `existing-surface-decision`, `existing-kind-decision`,
+  `already-present`, `previously-removed`, `missing-repository-label`, `snapshot-changed`,
+  `not-open-issue`, `unsupported-event` 사유를 Actions 로그에 남긴다. 댓글은 생성하지 않는다.
+  checkout 없이 SHA 고정 github-script와
   `issues: write`만 사용하며 이슈별로 실행을 직렬화한다. 쓰기 직전 상태를 재확인하지만
   GitHub API의 읽기와 라벨 추가는 원자적 연산이 아니므로 동시 편집을 완전히 잠그지는 않는다.
 
 로컬 검증은 `node --test scripts/tests/issue-form-labels.test.mjs`와 YAML 파싱·actionlint로 한다.
 CI에서는 기존 Lint job의 `Validate workflow contracts` 단계가 같은 테스트를 실행한다.
 폼과 `issues` workflow는 기본 브랜치에서 활성화되므로 `devel` 병합과 `main` 적용을 구분한다.
-적용 후 실제 폼 표시, 이슈 생성·본문 수정의 라벨 추가, 기존/제거 라벨 보존과 Blank issue를 확인한다.
+적용 후 실제 폼 표시, 폼·자유 형식 이슈 생성과 본문·제목 수정의 라벨 추가, 기존/제거 라벨 보존과
+모호한 Blank issue의 보류 사유를 확인한다. 과거 이슈의 일괄 라벨링은 이 workflow의 실행 범위가 아니다.
 보안 신고는 기존 GitHub 보안 신고 경로를 유지하고, 사용법 질문은 config의 Discussions 링크로 안내한다.
 
 되돌릴 때는 해당 폼·workflow 변경을 revert한다. 이미 부여한 라벨을 일괄 삭제하지 않는다.
@@ -228,6 +284,26 @@ metadata와 ruleset 조회 결과를 함께 남긴다. secret은 목록과 갱�
 일반 변경은 최신 `upstream/devel` 기반 작업 branch에서 수행한다. workflow와 함께 그 계약을 고정하는
 테스트가 있으면 같은 변경에서 갱신한다. 주석만으로 정책을 보증하지 않는다.
 
+### 5.3.1 CI 테스트 호출 추가 기준
+
+테스트를 추가하거나 고칠 때는 기존 실행 경로를 우선 사용한다. `.github/workflows/ci.yml`에
+불필요한 개별 테스트 호출·전용 step·중복 job을 추가하지 않는다.
+
+1. 현재 `upstream/devel`을 fetch하고 기준 SHA의 workflow에서 실제 호출을 확인한다.
+   체리픽 검토에서는 커밋별 추가·삭제와 최종 base 대비 차이를 함께 확인한다. 앞선 PR 커밋이
+   추가한 호출을 후속 커밋이 되돌린 일을 기존 devel 검사의 삭제로 설명하지 않는다.
+2. 기존 자동 수집·생성 suite·논리 테스트 선택기와 필요한 feature/OS의 실행 경로를 확인한다.
+   기본 회귀가 이미 수집하는 case나 기존 Native 통합 검사에 포함된 검사는 그 경로로 실행한다.
+   Native 전용 검사를 default feature에서 수집했다는 사실만으로 실행됐다고 판단하지 않는다.
+3. 테스트 본체와 연결을 먼저 개선하고, 실제 test 목록·건수·결과로 새 검사의 실행을 확인한다.
+   0건 실행·전부 skip을 통과 근거로 쓰거나, 실패를 없애기 위해 workflow 호출·필터·검사를
+   제거하지 않는다. 기대값 보정에는 해당 검사의 독립 근거와 검증 절차를 적용한다.
+4. 기존 경로에서 실행되지 않는 검사가 실제로 확인된 경우에만 필요한 최소 CI 호출을 추가한다.
+   누락된 검사·feature/OS, 기존 경로로 해결할 수 없는 이유, 추가 뒤 실행 건수와 중복·비용을
+   기존 PR 기록에 남긴다. 새 검사를 만들었다는 이유만으로 CI 호출도 추가하지 않는다.
+5. 필요한 job command 변경에는 O3 검증과 fork 신뢰 경계를 적용한다. 기존 필수 검증 범위는
+   유지하며, 같은 검사를 여러 진입점에서 반복 실행하는 배선을 피한다.
+
 ### 5.4 적용 승인
 
 push 전에는 최신 base와 현재 head, diff, 로컬 검증, rollback을 보고한다. 메인테이너의 승인 뒤 push하고,
@@ -274,6 +350,12 @@ PR 생성은 별도 승인을 받는다. GitHub 설정을 직접 바꾸는 O1·O
   머물 수 있다. 필요한 경우 workflow는 시작하되 preflight와 aggregate만 성공시키는 fast-pass를 쓴다.
 - push에서 검증이 끝난 reference-only 변경을 다시 full lane으로 실행할 이유가 없다면 event filter에서
   억제한다. PR 설정을 그대로 복사하지 않는다.
+
+Draft PR의 자동 검증은 job 조건에서 생략한다. Draft에서 Ready for review로 전환하면 같은 커밋도
+`ready_for_review` 이벤트로 검증한다. 다시 Draft로 전환하면 `converted_to_draft` 이벤트가 같은 PR의
+동시 실행 그룹에서 진행 중인 검증을 취소한다. Draft의 생략된 집계는 `Draft Build & Test`로 표시해
+필수 검사 `Build & Test`와 구분한다. CI Impact Policy는 live PR의 Draft 상태를 확인한 뒤 판정하며,
+기본 브랜치에 변경이 반영되면 이 조건이 활성화된다.
 
 ### 7.2 `paths-ignore` 의미
 
@@ -326,7 +408,60 @@ CI 영향 분류와 trigger mirror는 다음 파일에 있다.
 관련 파일을 바꾼 경우 실제 존재하는 테스트만 선택해 실행하고, 변경 기록에 명령과 결과를 적는다. 경로
 필터 변경에는 적어도 classifier·policy의 Node test와 해당 CI·CodeQL workflow Python test를 포함한다.
 
+### 7.4.1 frontend Canvas와 Native PDF 검증의 분리 (#9097)
+
+`frontend_canvas_required`는 알려진 Studio 화면 소스와 직접 Canvas 글꼴 회귀를 선택한다.
+이 축이 켜지면 Frontend package gates에서 standard release + wasm-opt WASM을 한 번 만들고
+기존 package 검사와 Canvas 검사에 재사용한다. 개발용 WASM 빌드는 같은 job에서 실행하지 않는다.
+
+`scripts/frontend-canvas-gates.mjs`는 빌드 manifest의 최적화·모드·JS/WASM hash를 확인하고,
+실제 브라우저 초기화 응답을 같은 hash와 대조한다. #9077의 실제 setter/원시 setter 대조,
+기존 legacy/layer Canvas 비교와 선택 CanvasKit readiness를 실행한다. Native CLI·PDF를 빌드하거나
+내보내지 않는다. 기존 browser baseline 실행기의 `readiness-only` 선택 계약을 사용한다.
+
+`render_required`는 기존 전체 Render Diff를 계속 선택한다. Rust renderer·WASM/글꼴 입력·PDF,
+Studio 공개 자원·package/build 설정·알 수 없는 경로는 해당 전체 축을 유지하며,
+frontend Canvas와 혼합되면 필요한 두 축을 합친다. 분류 실패·누락은 full lane으로 닫는다.
+일반 command·unit 변경의 기존 선택 경로는 유지한다. 모든 `.ts` 변경의 시각 검사를 끄는 규칙은 아니다.
+
+정책 v9는 `fc` 축을 status에 포함한다. Canvas 축을 선택한 CI는 최적화 빌드와 실제 브라우저
+step이 각각 completed/success여야 하며, package job의 success만으로 대체하지 않는다.
+review-only 재사용에서는 검증한 code candidate와 실행 신원을 확인하는 기존 계약을 유지한다.
+처음 정책을 바꾸는 PR은 trusted base의 기존 분류에 따라 Full CI가 실행될 수 있다.
+그 실행 시간을 frontend-only 선택 실행의 개선 실측으로 보고하지 않는다.
+
+#### Render Diff와 Visual Sweep 결과 찾기
+
+Actions 실행의 해당 시도에서 `Canvas visual diff` 작업 요약을 열면 비교 종류, 기존 판정 또는 참고 결과,
+실제 비교한 문서·쪽, 근거 파일의 경로와 SHA-256을 확인할 수 있다. 같은 색인은 `render-diff-artifacts`의
+`output/render-diff-build/evidence.md`에 포함된다. 요약의 다운로드 링크는 해당 작업이 올린 artifact ID를
+가리킨다. Canvas legacy/layer, Direct/compatibility PDF, CanvasKit readiness는 각각 기존 gate 결과를
+기록한다. Canvas와 compatibility PDF raster 비교는 참고용이다.
+
+`build.json`의 source SHA는 실제 WASM 빌드에 사용한 checkout을 뜻한다. PR head와 합친 커밋을 빌드하면
+두 SHA가 다를 수 있다. `consumption/`에는 브라우저가 받은 WASM 해시, `native-build.txt`에는 Native PDF
+CLI의 빌드 소스와 실행 파일 해시가 있다. 이전 artifact는 남아 있는 기록만 표시한다.
+
+ZIP이나 압축을 푼 디렉터리에 같은 색인 명령을 실행할 수 있다. 아래 예는 run `44925877031`의 첫 번째 시도다.
+
+```sh
+python3 scripts/render_diff_evidence.py render-diff-artifacts.zip \
+  --run-url https://github.com/edwardkim/rhwp/actions/runs/44925877031/attempts/1 \
+  --pr-head f0f9fc76b4306aef9571467e1a3453eee6e68ff4 \
+  --tested-sha 83835e4daf912fc4af47c69f415a72bf61b6aa94 --json-output evidence.json
+```
+
+실제로 실행한 [Print Visual Sweep](verification/visual_sweep_guide.md)의 실루엣 결과를 함께 찾으려면
+입력 루트 아래 결과 디렉터리를 `--print-sweep <상대 경로>`로 지정한다. Native와 fresh WASM에 대해
+반복 지정할 수 있다. Print 출처가 기록된 완료 manifest와 쪽 목록·raw 일치율이 같은 `silhouette.tsv`가 함께 있어야
+두 파일이 표시된다. 기준 PDF의 인쇄 출처와 PR 판정은 Visual Sweep 절차에 따라 확인한다.
+색인 명령은 기존 파일만 읽으므로 비교·빌드·캡처를 다시 실행할 필요가 없다.
+
 ### 7.5 workflow PR의 후행 review 기록
+
+후속 기록은 [옵션 2: 원 PR 병합 후 별도 기록 PR](pr_review/post_merge.md#711-ci-변경-pr은-옵션-2로-후속-기록)로
+처리한다. workflow·action·CI 판정 정책을 수정한 원 PR에 문서-only trailing commit을 추가해
+전체 CI를 반복하지 않는다. 아래 trusted 재사용 기능의 존재는 이 운영 경로를 바꾸지 않는다.
 
 CI Impact Policy Controller의 감사 대상은 **base가 devel인 PR**이며 advisory로 유지한다.
 devel → main을 포함한 main 대상 PR, branch push, tag와 manual 실행은 감사·policy 게시 대상이
@@ -343,7 +478,7 @@ API pagination 경계, candidate의 fast-pass 실행, failed·pending run, GHAS 
 전부 Full 실행으로 fallback한다. 상세 허용 범위와 merge bridge 규칙은
 [review-only fast-pass](pr_review/review_only_fast_pass.md#a1-ci-실행-정책을-바꾼-pr의-trusted-재사용)를 따른다.
 
-발행 v6과 세 consumer의 지원 버전은 연결 테스트로 함께 검증한다. main 대상 PR은 trusted reuse
+발행 v7과 세 consumer의 지원 버전은 연결 테스트로 함께 검증한다. main 대상 PR은 trusted reuse
 조회 자체를 생략하며, devel 대상이라도 중복/누락 필드·다른 base·미지원 버전은 재사용하지 않는다.
 
 `workflow_run`의 branch 필터는 PR base가 아니다. 연결 PR이 하나이고 명확한 비devel 대상이면
@@ -392,17 +527,39 @@ mutation이므로 메인테이너 승인 뒤에만 실행한다. inventory에 �
 | --- | --- | --- |
 | Adapter inter-diff | `gh workflow run adapter-diff.yml --ref devel` | direct |
 | CI | `gh workflow run ci.yml --ref devel -f release_grade=false` | direct |
-| CodeQL | `gh workflow run codeql.yml --ref devel` | direct |
+| CodeQL | `gh workflow run codeql.yml --ref devel` | direct, JavaScript/TypeScript·Python·Rust·Actions 네 분석 job success 필수 |
 | Pages | `gh workflow run deploy-pages.yml --ref devel` | verify-only, Deploy job skipped |
 | Gym | `gh workflow run gym-release-gate.yml --ref devel -f mode=contracts` | contracts-only, full benchmark skipped |
+| Native host package | `gh workflow run ci.yml --ref devel -f release_grade=false -f native_host_package=true` | direct, 같은 commit의 reusable 호출, 3개 플랫폼 package job·artifact success 필수 |
 | Oracle advisory | `gh workflow run oracle-public-advisory.yml --ref devel` | verdict artifact 필수 |
 | Proptest roundtrip | `gh workflow run proptest-roundtrip.yml --ref devel` | direct |
 | Release Binary | `gh workflow run release-binary.yml --ref devel -f tag=test` | verify-only, Release·외부 publish skipped, 5-platform·package artifact 필수 |
 | Publish All Packages | `gh workflow run npm-publish.yml --ref devel -f publish=false -f publish_extensions=true` | verify-only, 네 외부 채널 skipped, `completed` verdict artifact 필수 |
 | Render Diff | `gh workflow run render-diff.yml --ref devel` | direct, artifact 필수 |
+| Full Renderer Sweep | `gh workflow run full-renderer-sweep.yml --ref devel -f corpus=representative` | direct, 실제 sweep와 artifact 필수 |
+| Fuzz smoke | `gh workflow run fuzz-smoke.yml --ref devel -f max_total_time=60` | direct, parser 6개 matrix job 모두 success |
+| Skill router gate | `gh workflow run skill-router-gate.yml --ref devel` | direct |
+| Layout anomaly advisory | `gh workflow run layout-anomaly-advisory.yml --ref devel` | 실제 scan의 `completed` verdict 필수; 발견한 조판 이상은 advisory 유지 |
+| Verify release WASM composite | 위 Publish All Packages의 같은 commit 호출 | verify-only, `release-wasm-validation` 및 package·publish verdict artifact 필수 |
+| CI Impact Policy Controller | 위 수동 CI의 Release operations contracts 호출 | contracts-only, write 권한 없이 정책·controller·실패 증거 계약 실행 |
 | Release operations contracts | 위 `gh workflow run ci.yml --ref devel -f release_grade=false`의 reusable job | contracts-only, issue label·duration refresh·trusted reuse의 실제 스크립트/API 실패 계약 |
+| Cancel stale PR runs | 위 수동 CI의 Release operations contracts 호출 | contracts-only, Draft 제외와 취소 결과 확인 계약 실행 |
+| Print receipt index | 위 `devel` 수동 CI의 Print receipt index 호출 | direct, 등록된 Print 영수증의 형식·SHA-256 확인 |
 
-`build-nextest-archives.yml`과 `run-nextest-archives.yml`은 독립 dispatch 대신 같은 exact SHA의 CI caller run을 증적으로 쓴다. 각각 네 archive build/worker job과 CI preflight·Build & Test의 success를 모두 요구한다. metadata workflow 세 개와 `release-operations-contracts.yml`도 등록된 CI의 manual caller run을 사용하며, `CI preflight`, `Build & Test`, `release-operations-contracts / Release operations contracts`의 success를 모두 요구한다. 새 adapter를 main에 먼저 등록하지 않아도 같은 commit의 local reusable 호출로 검증할 수 있다. PR/push에서는 이 job을 실행하지 않는다. 원래 label/metrics 쓰기 이벤트를 실행하지 않으며, 공유 caller/adapter run에서도 각 변경 파일의 hash·mode·필수 job을 개별 유지한다. contracts-only는 실제 repository metadata 쓰기 성공의 증거와 구분한다. 독립 dispatch 표면은 10개다.
+`build-nextest-archives.yml`과 `run-nextest-archives.yml`은 독립 dispatch 대신 같은 exact SHA의 CI caller run을 증적으로 쓴다. 각각 다섯 archive build/worker job과 CI preflight·Build & Test의 success를 모두 요구한다. metadata workflow 네 개와 `release-operations-contracts.yml`도 등록된 CI의 manual caller run을 사용하며, `CI preflight`, `Build & Test`, `release-operations-contracts / Release operations contracts`의 success를 모두 요구한다. 새 adapter를 main에 먼저 등록하지 않아도 같은 commit의 local reusable 호출로 검증할 수 있다. PR/push에서는 이 job을 실행하지 않는다. 원래 label/metrics/status 쓰기 이벤트를 실행하지 않으며, 공유 caller/adapter run에서도 각 변경 파일의 hash·mode·필수 job을 개별 유지한다. contracts-only는 실제 repository metadata 쓰기 성공의 증거와 구분한다. 실행 횟수는 고정 숫자가 아니라 해당 inventory의 고유 `evidencePath`로 산출한다.
+
+Layout anomaly advisory의 job 성공만으로 승격하지 않는다. 빌드·실제 scan 종료·유효한 보고서와
+한 건 이상의 처리 결과를 확인하며, 입력 누락·파싱 오류·시간 초과·skip은 `incomplete`로 남긴다.
+실제 처리 중 발견한 `ANOMALY`는 기존 advisory 판정을 유지한다. 이 완료 증거를 required 품질
+check나 branch protection으로 승격하는 것은 아니다.
+
+Native host package는 기본값 false인 수동 입력을 켰을 때만 CI caller에서 실행한다. 새 workflow의
+기본 브랜치 등록 전에도 이 caller로 실행 증거를 만들며, PR/push와 일반 수동 CI에서는 package job을
+생략한다. promotion은 CI run의 `CI preflight`·`Build & Test`와
+`native-host-package / Package <platform>` 세 job 및 세 artifact를 함께 확인한다.
+
+Print 영수증 검사 workflow는 `devel` 대상 PR과 `devel`에서 수동 실행한 CI에서 작동한다.
+승격 사전검사는 동일한 `devel` 커밋의 `print-receipt-index / Check registered Print receipts` 성공을 조회한다.
 
 `workflow_dispatch` API의 `ref`는 branch 또는 tag이므로 명령에 commit SHA를 직접 넘겨 exact성을
 보장하지 않는다. 따라서 dispatch 직전의 `candidate_sha`를 기록하고, 생성된 모든 run의
@@ -448,6 +605,28 @@ verify-only run은
 직접 호출 배선·artifact·외부 publish skip을 검증하지만 production tag와 실제 registry 게시를 만들지
 않는다. 따라서 promotion preflight 성공을 정식 tag의 package publish 성공으로 해석하지 않고,
 다음 release의 exact tag run에서 `release-publish-evidence`와 네 공개 채널을 별도로 확인한다.
+
+#### 동일 트리의 릴리즈 회귀 재사용
+
+`edwardkim`이 `devel`의 exact SHA에서 `ci.yml`을 `release_grade=false`로 실행해 회귀 증거를 만든다.
+Native Skia 검사 뒤 실제 checkout의 commit과 tree를
+`devel-regression-v1-<attempt>-<commit>-<tree>` artifact에 기록한다. 보관 기간은 7일이다.
+
+같은 저장소의 `devel → main` PR은 GitHub가 생성한 병합 커밋의 부모와 tree를 확인한다.
+태그에서는 `release-regression-promotion-v1-<PR>-<attempt>-<commit>` artifact로 승격 PR에서 검사한
+병합 tree를 태그 커밋과 대조하고, 승격 PR의 `Workflow promotion preflight`와 `Build & Test`가
+병합 전에 성공했는지 검증한다. 이 artifact도 7일 동안 보관한다. 양쪽 모두 병합 tree와 `devel` tree가 같고, 해당
+수동 CI attempt에서 아래 검사를 모두 통과했을 때 회귀를 재사용한다.
+
+- Rust archive A–E의 빌드와 실행, archive별 테스트 수 합계, lint
+- Native Skia 전체 검사와 checkout 증거 업로드
+- 프런트엔드 패키지와 Canvas 검사
+
+`Build & Test` 로그에 원본 run ID, attempt, tree를 남긴다. 불일치·만료·실패·API 오류가 있으면 기존
+실행 경로를 사용한다. 태그의 기존 Native Skia 재사용 경로도 이때 적용된다.
+수동 실행과 승격 PR은 `release-test` 프로필로 제품 회귀를 검사하며, 실제 `release` 프로필 배포물은
+기존 Release Binary에서 빌드하고 검사한다. 승격 사전검사, CodeQL, WASM Build, 다른 workflow와
+외부 게시 검증은 기존 조건으로 실행한다.
 
 ### 7.7 CI Impact Policy Controller 실패 진단 읽기 (#6899)
 
@@ -603,6 +782,43 @@ gh workflow run cache-generation-sweep.yml --repo edwardkim/rhwp \
   현재 runner 존재의 근거로 쓰지 않는다.
 - runner 추가·삭제·label 변경은 O4이며, 동시 쓰기 경로·도구 설치·cache·메모리 격리를 먼저 설계한다.
 
+#### 10.2.1 Linux 제품 작업의 OS 기준
+
+제품 CI의 빌드·검사·archive producer/consumer, WASM·확장·Pages 빌드, CodeQL 분석과
+Oracle·layout advisory의 제품 실행은 `ubuntu-24.04`를 사용한다. metadata·정책 감사·게시
+제어 작업과 별도 Gym benchmark의 `ubuntu-latest`는 제품 baseline으로 간주하지 않는다.
+CLI 배포의 기존 `ubuntu-24.04`/`ubuntu-24.04-arm`과 macOS·Windows matrix는 유지한다.
+Rust·Node 버전 고정과 OS 고정은 별개다. OS를 고정해도 같은 LTS 이미지의 도구·패키지가
+갱신될 수 있으므로 실제 runner image version·도구 버전과 source SHA를 결과에 남긴다.
+
+Fuzz smoke와 Full Renderer Sweep은 schedule·기본 수동 실행에서 24.04를 사용한다.
+기존 `workflow_dispatch`의 `runner_image=ubuntu-26.04`만 명시적 호환성 대조로 허용한다.
+허용값 밖의 입력이나 선택 불일치는 checkout 전에 실패하며 자동 26.04 job은 추가하지 않는다.
+새 OS의 runner 가용성은 live 실행으로 확인한다. GitHub workflow 실행은 승인 뒤 수행한다.
+
+Fuzz의 sanitizer build와 run은 모두 `--codegen-units 16`을 사용한다. 같은 source·nightly의
+로컬 대조에서 기본 단일 단위의 peak RSS는 16.64 GiB, 분할은 13.18 GiB였다. 이는
+[표준 runner의 16 GB RAM](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)에
+맞추기 위한 빌드 자원 보완이며, 원격 exit 143의 OOM 원인을 확정하는 근거는 아니다.
+ASan·coverage·debug/overflow 검사, 기본 60초·입력별 30초·RSS 2 GiB는 유지한다.
+RSS 2 GiB는 퍼징 프로세스의 제한이며 컴파일러 메모리 한도가 아니다. 빌드 단계에서
+`free -m`·`nproc`와 GNU time의 실제 peak RSS를 남긴다. cache 상태·host/proc-macro
+재사용·CPU 차이를 기록하고 로컬 시간만으로 원격 완료나 같은 퍼징 throughput을 단정하지 않는다.
+
+네이티브 build cache의 key와 restore prefix에는 `ubuntu-24.04` 또는 선택한 OS를 넣는다.
+일반 `Linux-` prefix로 이전 OS의 산출물을 복원하지 않는다. 기존 cache를 삭제할 필요는 없으며,
+새 namespace의 첫 실행은 cold build와 cache 생성 비용을 관찰한다.
+
+Native host Linux 패키지는 24.04에서 빌드하고 `scripts/verify-linux-abi.py`로 실제 ELF의
+glibc 요구 버전이 2.39 이하인지 로드 전에 검사한다. 이후 기존 capability·패키징·headless
+편집·저장·재열기 검증을 수행한다. 자세한 명령과 소비 의존성은
+[Native 패키징 안내](../../bindings/Native/examples/PACKAGING.md)를 따른다.
+
+devel 반영만으로 main의 schedule·태그 배포 workflow가 바뀌지는 않는다. main 승격은 별도
+승인된 PR과 해당 source 검증으로 진행하고, 성공한 devel 검사나 로컬 Docker 실행을
+main·GitHub runner 실행 성공으로 대신하지 않는다. Fuzz의 과거 exit 143은 종료 계기가
+확정되지 않았으므로 OS 기준 보완을 그 종료 원인의 입증이나 영구 해결로 기록하지 않는다.
+
 ### 10.3 Git LFS
 
 LFS quota와 smudge 실패는 Actions cache 문제와 별개다. pointer만 있는 파일을 정상 blob으로 오인하거나,
@@ -693,3 +909,13 @@ gh workflow enable <workflow-file> --repo edwardkim/rhwp
 새 GitHub 운영 절차가 생기면 먼저 이 문서의 기존 등급과 수명주기로 표현할 수 있는지 확인한다. 별도
 매뉴얼이 필요하면 이 문서에 경계와 라우팅만 추가한다. 정보구조 또는 canonical 관계를 바꾸면
 [문서 링크와 메타데이터 로컬 검사](markdown_link_check_guide.md)를 실행한다.
+
+## PR CI 요약 코멘트
+
+devel 대상 PR에는 CI, CodeQL, Render Diff의 현재 head·run·attempt를 확인한 보고 코멘트 하나를 유지한다. 실패 job과 실제 완료된 시각 검증 단계는 GitHub 실행 기록에 연결한다. 검증 항목, 결과, 리뷰 포인트, 근거를 한 표에 표시한다. 실패 단계와 취소 작업을 먼저 표시하고 해당 head에서 확인한 실행만 포함한다. «최근 실행 갱신»은 표에 포함된 GitHub 실행의 가장 최근 updated_at을 UTC로 표시한다. 이 코멘트의 게시 여부는 병합 판정에 사용하지 않는다.
+
+Render Diff는 `output/render-diff-build/evidence.json`(schema_version 1)을 수치와 출처의 공통 색인으로 쓴다. `run_id`, `run_attempt`, `pr_head`, `tested_sha`로 실행을 구별한다. `comparisons`의 검사별 `metrics`, `pages`, `evidence` 및 `files`의 경로별 SHA-256을 사용하면 Markdown 없이 결과를 읽을 수 있다. 빌드와 실행 증거는 `build`, `native_build`, `consumption`에 기록한다. 실제 측정이 확인된 Print만 포함하며, 측정 커밋과 TSV 해시·쪽·점수가 일치해야 한다.
+
+새로 생성한 색인의 `pr_event_base`는 PR 이벤트에 기록된 기준 SHA이고, `tested_tree`는 실제 측정 checkout의 tree SHA다. `tested_merge_first_parent`는 측정 커밋에 부모가 두 개 있고 두 번째 부모가 제출 head와 일치할 때 기록한다. 이벤트 base가 실행 사이에 전진할 수 있으므로 두 값을 별도로 대조한다. PR merge로 확인할 수 없으면 첫 부모는 `null`이며, 과거 색인에는 세 필드가 없을 수 있다.
+
+보고 workflow는 현재 attempt가 올린 소형 `render-diff-index-<run_id>-<attempt>`의 JSON만 읽는다. 압축을 디스크에 풀거나 PR 코드를 실행하지 않는다. 결과 파일이 없는 완료 단계는 결과 미확인으로 표시한다. 기본 브랜치 반영 뒤 실제 PR에서 최초 코멘트 ID와 재실행 뒤 ID가 같은지 확인한다.

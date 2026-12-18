@@ -7,7 +7,7 @@ name: Skill router gate
 on:
   pull_request:
     branches: [main, devel]
-    types: [opened, reopened, synchronize]
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
     paths:
       - '.claude/skills/**'
       - '.agents/skills/**'
@@ -20,7 +20,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: skill-router-gate-${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  group: skill-router-gate-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -28,6 +28,7 @@ env:
 
 jobs:
   gate:
+    if: ${{ github.event.pull_request.draft != true }}
     name: Skill router gate
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -39,7 +40,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 

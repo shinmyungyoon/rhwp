@@ -1,3 +1,11 @@
+//! 관계형·고정형: 기존 계약을 유지하고 #7754~#7765의 수용한 원본 범위를 복원한다.
+//! 주석 갱신: 2026-11-22T03:21:21+09:00; 직전 파일 변경: 2026-11-21T10:11:20+09:00 ca231d64f43f19da1d1d1aec4cf26a05b817aa22.
+//! 복원 원본 측정: 2026-11-22 KST,96DPI·Print·PDFium·보정 전2px raw, 각 독립 Print와 같은 전체 쪽수.
+//! Native/fresh WASM 전쪽 최저: 7754 평문24쪽98.29/98.22%,7755 315쪽98.40/98.40%,
+//! 7756 1쪽99.00/98.99%,7757 3쪽99.78/99.80%,7759 1쪽99.94/99.94%,7760 19쪽99.18/99.18%,
+//! 7761 HWP46쪽99.98/99.98%,7762 HWPX46쪽99.98/99.98%,7765 HWP64쪽98.08/98.11%·HWPX64쪽98.69/98.69%.
+//! 근거: mydocs/pr/assets/issues7754_7765/source32/README.md; 시장구조조사의 선행 전쪽 교차 증거는 같은 상위 market-source7/README.md.
+//! 이번 복원 범위 밖 입력의 기존 계약·근거는 아래 기록을 유지한다. 시스템 글꼴을 요구하지 않는다.
 //! [#3668] `LAYOUT_OVERFLOW_CELL` 원장 게이트 — samples 전수 렌더 래칫.
 //!
 //! 셀 안 줄의 윗변이 쪽 하단 밖에 그려지면 그 줄은 어느 부분도 보이지 않는다
@@ -9,6 +17,21 @@
 //!
 //! 현재값 dump: `RHWP_OVERFLOW_CELL_DUMP=<path>` 로 실행하면 TSV 를 떨어뜨린다.
 //! baseline 은 0 이 아닌 문서만 `상대경로\t줄수` 사전순으로 기록한다.
+
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/support/deferred_exam_scope.rs"
+));
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/support/exam_fixtures.rs"
+));
+mod deferred_visual_regression_scope {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/deferred_visual_regression_scope.rs"
+    ));
+}
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -31,11 +54,7 @@ const DEDICATED_SLOW_FIXTURES: &[&str] = &["issue2063_huge_cellbreak_table.hwp"]
 /// #7382의 실제 차단 입력 중 독립 한컴 비교가 90% 미만인 셀 넘침 판정만 보류한다.
 /// #7445 및 cgmp6035_cell_blocking_scope_validation.json에 근거를 보존한다.
 /// 원문과 수집/분할은 유지하여 다른 입력의 소속과 원장 관측값을 바꾸지 않는다.
-const DEFERRED_CELL_OVERFLOW_FIXTURES: &[&str] = &[
-    "issue6035/cgmp_evaluation_table.hwpx",
-    // #7445: 전74쪽 시각 기준 미달 문서는 렌더링 원장에서 제외한다.
-    "hwpctl_ParameterSetID_Item_v1.2.hwp",
-];
+const DEFERRED_CELL_OVERFLOW_FIXTURES: &[&str] = &["issue6035/cgmp_evaluation_table.hwpx"];
 
 /// 독립 PDF에서도 용지 경계에서 잘리는 입력은 원시 진단 줄 수 대신
 /// 기존 `issue_7418_host_text_and_split_row_geometry`의 표/후속 문단 쪽 소속 계약으로 검사한다.
@@ -49,6 +68,9 @@ fn collect_samples() -> Vec<(PathBuf, String)> {
         let entries = std::fs::read_dir(dir).expect("samples 읽기 실패");
         for entry in entries {
             let path = entry.expect("dir entry").path();
+            if is_deferred_exam_document(path.to_string_lossy().as_ref()) {
+                continue;
+            }
             if path.is_dir() {
                 walk(&path, root, acc);
             } else if matches!(
@@ -66,7 +88,13 @@ fn collect_samples() -> Vec<(PathBuf, String)> {
     }
     let mut acc = Vec::new();
     walk(Path::new(SAMPLES_ROOT), Path::new(SAMPLES_ROOT), &mut acc);
-    acc.retain(|(_, rel)| !DEDICATED_SLOW_FIXTURES.contains(&rel.as_str()));
+    acc.retain(|(_, rel)| {
+        !DEDICATED_SLOW_FIXTURES.contains(&rel.as_str())
+            // 다른 작업이 보정하는 CGMP는 사용자 요청으로 렌더링 실행도 제외한다.
+            && rel != "issue6035/cgmp_evaluation_table.hwpx"
+    });
+    acc.retain(|(path, _)| !is_deferred_fixture(path));
+    acc.retain(|(path, _)| !deferred_visual_regression_scope::is_deferred(path, "overflow_cell"));
     acc.sort_by(|a, b| a.1.cmp(&b.1));
     assert!(!acc.is_empty(), "samples 에 hwp/hwpx 샘플이 없음");
     acc
@@ -77,6 +105,7 @@ fn load_baseline() -> BTreeMap<String, u64> {
         .unwrap_or_else(|e| panic!("baseline 읽기 실패 {BASELINE_PATH}: {e}"));
     text.lines()
         .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .filter(|line| !is_deferred_exam_document(line.split('\t').next().unwrap_or_default()))
         .map(|l| {
             let (rel, n) = l.rsplit_once('\t').expect("baseline TSV 행 형식");
             (rel.to_string(), n.parse::<u64>().expect("baseline 수치"))

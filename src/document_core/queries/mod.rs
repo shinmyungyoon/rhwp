@@ -1,19 +1,30 @@
+mod body_page_fields;
 mod bookmark_query;
+pub use bookmark_query::{parse_bookmark_place, BookmarkHeaderFooter, BookmarkPlace};
 mod cursor_nav;
 mod cursor_rect;
 pub(crate) mod doc_tree_nav;
+/// 한컴 문서 정보 창의 문서 요약·그림 정보·저작권·개체 수.
+pub mod document_info;
 /// [#3828] `explain` 명령 전용 집계(각주/미주 개수) — 다른 조회가 채우지 못하는 구멍.
 pub mod explain;
 /// [#gym] `explore` 명령의 어포던스 라우터 — 기존 조회 개수에서 문서별 행동 메뉴를 유도.
 pub mod explore;
+mod flow_equation_hit;
+mod transformed_text;
 // [#3281] `fields` CLI 가 필드 위치(NestedEntry)를 읽어야 하므로 공개한다.
 // 읽기 전용 질의 모듈이며 `structure`·`rendering` 과 같은 가시성이다.
 pub mod field_query;
 mod font_decision;
 mod font_metric_coverage;
+pub mod form_action;
 mod form_query;
 pub mod hwpctrl_sets;
 pub mod hyperlink_geometry;
+pub(crate) mod memo_query;
+mod memo_shape_query;
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
+pub mod png_export;
 pub mod rendering;
 // [#3283] `grep` 이 같은 매칭 규칙(find_matches)을 쓰도록 크레이트 내부 공개.
 /// [프롬프트 주입 방패] 문서 본문을 nonce 격벽으로 감싸 LLM 에 안전하게 넘긴다 — 읽기 전용.
@@ -44,3 +55,5 @@ pub mod chart_csv;
 pub mod chart_extract;
 pub mod table_csv;
 pub mod table_extract;
+
+pub(crate) mod content_fonts;

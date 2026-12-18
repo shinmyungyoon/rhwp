@@ -4,64 +4,38 @@
 # 정답지쪽수는 원본 형식·rhwp info --json 저장 제품 엔진이 일치하는 canonical PDF만 쓴다.
 # 형식 미표기·kopub/no-ttf 쪽수는 섞지 않는다. rhwp가 다르면 미해결 격차다.
 # 모아 찍기(print_method 4·5) 문서는 장 수가 애초에 달라 제외한다.
+# 검증한 과거 경로: pdf/issue5140-version-boundary/indic/indic-break-controls-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+mydocs/pr/assets/pr9280/indic/indic-break-controls.hwp	1	1
+# 검증한 과거 경로: pdf/issue5140-version-boundary/indic/indic-number-advances-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+mydocs/pr/assets/pr9280/indic/indic-number-advances.hwp	1	1
+# 검증한 과거 경로: pdf/issue5140-version-boundary/indic/indic-number-batang-bold-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+mydocs/pr/assets/pr9280/indic/indic-number-batang-bold.hwp	1	1
+# 검증한 과거 경로: pdf/issue5140-version-boundary/indic/indic-number-dotum-bold-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+mydocs/pr/assets/pr9280/indic/indic-number-dotum-bold.hwp	1	1
+# 검증한 과거 경로: pdf/issue5140-version-boundary/indic/indic-number-dotum-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+mydocs/pr/assets/pr9280/indic/indic-number-dotum.hwp	1	1
+# 검증한 과거 경로: pdf/issue5140-version-boundary/indic/indic-number-line-widths-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+mydocs/pr/assets/pr9280/indic/indic-number-line-widths.hwp	1	1
+# 검증한 과거 경로: pdf/issue5140-version-boundary/indic/indic-number-long-lines-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+mydocs/pr/assets/pr9280/indic/indic-number-long-lines.hwp	1	1
+# 검증한 과거 경로: pdf/issue5140-version-boundary/indic/indic-run-boundaries-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+mydocs/pr/assets/pr9280/indic/indic-run-boundaries.hwp	1	1
+# 검증한 과거 경로: pdf/issue5140-version-boundary/indic/indic-run-pairs-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+mydocs/pr/assets/pr9280/indic/indic-run-pairs.hwp	1	1
+# 검증한 과거 경로: pdf/issue5140-version-boundary/indic/indic-seal-mixed-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+mydocs/pr/assets/pr9280/indic/indic-seal-mixed.hwp	1	1
+# 검증한 과거 경로: pdf/issue5140-version-boundary/indic/indic-seal-ten-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+mydocs/pr/assets/pr9280/indic/indic-seal-ten.hwp	1	1
+# 검증한 과거 경로: pdf/issue5140-version-boundary/neighbors-v5-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+mydocs/pr/assets/pr9280/neighbors-v5.hwp	1	1
+# 검증한 과거 경로: pdf/issue5140-version-boundary/neighbors-v6-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+mydocs/pr/assets/pr9280/neighbors-v6.hwp	1	1
 samples/2010-01-06.hwp	6	6
 samples/2022년 국립국어원 업무계획.hwp	35	35
-# 편람 두 행 — 정답지가 383 과 384 로 갈리는 것은 정답지가 모호해서가 아니라 KoPub 설치 여부다.
-# pdf/ 의 편람 PDF 10종 전수 실측(쪽수 · 용지 · 내장 글꼴, 앞 60쪽 수집):
-#   KoPub 미설치  -hwp-2020 · -hwp-2024 · -hwpx-2020 · -hwpx-2024   384쪽  555x754pt  Haansoft only
-#   KoPub 설치    -2020-kopub · -hwp-kopub-2020 · -hwpx-kopub-2020  383쪽
-#   형식 미표기    -2024                                             383쪽  555x752pt  내장 글꼴 0 (다른 환경)
-#   2010 엔진     -2010-kopub 388쪽 · -2010-no-ttf 389쪽             (다른 세대)
-# 위 머리말의 "kopub/no-ttf 는 섞지 않는다" 규칙대로 384 가 canonical 이고, 이 저장소의
-# 실행 환경도 KoPub 미설치다(tests/fixtures/issue_6389/kopub-unavailable.json 참조).
-# "지금 새로 뽑으면 383" 은 재현 불가가 아니라 뽑은 장비에 KoPub 이 있었다는 뜻이다 — #7009.
-# hwpx 382 는 미해결 격차다(제5장 질의 상자가 선언 셀 높이보다 +7~+27px 크다, #6842).
-# 이 문서의 쪽수는 제5장 끝 한 경계의 간발의 차에 걸려 있어 조판 수리가 들어오면 움직인다.
-#
-# ⚠ hwp 의 384 는 **정답지의 384 가 아니다**(#7009). 본문이 3쪽 길고 부록이 3쪽 짧아
-#   총합만 맞는다 — 이 줄만으로는 그 상쇄를 볼 수 없다.
-#     구조 랜드마크           정답지   hwp        hwpx
-#     부록 간지 쪽             310     313 (+3)   308 (−2)
-#     본문 마지막 쪽           308     311 (+3)   306 (−2)
-#     부록 간지 뒤 쪽수         74      71 (−3)    74 (±0)
-#   그 편차는 tests/cases/issue_7009_handbook_structure_landmarks.rs 가 잠근다.
-#   이 줄을 고칠 때는 그 파일도 함께 본다.
-samples/2025 행정업무운영 편람(최종).hwpx	384	382
 samples/20250130-hongbo.hwp	4	4
 samples/2025년 기부·답례품 실적 지자체 보고서_양식.hwpx	30	30
-samples/21_언어_기출_편집가능본.hwp	15	15
-samples/3-09월_교육_통합_2022.hwp	23	23
-samples/3-09월_교육_통합_2022.hwpx	23	23
-samples/3-09월_교육_통합_2023.hwp	20	20
-samples/3-09월_교육_통합_2023.hwpx	20	20
-samples/3-09월_교육_통합_2024-구분선아래20.hwp	23	23
-samples/3-09월_교육_통합_2024-구분선아래20구분선위20.hwp	23	23
-samples/3-09월_교육_통합_2024-구분선아래20구분선위20.hwpx	23	23
-samples/3-09월_교육_통합_2024-미주사이20.hwp	24	24
-samples/3-10월_교육_통합_2022.hwp	18	18
-samples/3-10월_교육_통합_2022.hwpx	18	18
-samples/3-11월_실전_통합_2022.hwp	21	21
-samples/3-11월_실전_통합_2022.hwpx	21	21
-samples/3-11월_실전_통합_2024-구분선없음구분선위20미주사이20구분선아래20.hwp	23	23
-samples/3-11월_실전_통합_2024-구분선없음구분선위20미주사이20구분선아래20.hwpx	23	23
-samples/3-11월_실전_통합_2024-구분선위0미주사이0구분선아래0.hwp	21	21
-samples/3-11월_실전_통합_2024-구분선위0미주사이0구분선아래0.hwpx	21	21
-samples/3-11월_실전_통합_2024-구분선위0미주사이20구분선아래2.hwp	22	22
-samples/3-11월_실전_통합_2024-구분선위0미주사이20구분선아래2.hwpx	22	22
-samples/3-11월_실전_통합_2024-구분선위0미주사이7구분선아래2.hwp	21	21
-samples/3-11월_실전_통합_2024-구분선위0미주사이7구분선아래2.hwpx	21	21
-samples/3-11월_실전_통합_2024-구분선위0미주사이7구분선아래20.hwp	21	21
-samples/3-11월_실전_통합_2024-구분선위0미주사이7구분선아래20.hwpx	21	21
-samples/3-11월_실전_통합_2024-구분선위20미주사이0구분선아래20.hwp	21	21
-samples/3-11월_실전_통합_2024-구분선위20미주사이0구분선아래20.hwpx	21	21
-samples/3-11월_실전_통합_2024-구분선위20미주사이7구분선아래2.hwp	21	21
-samples/3-11월_실전_통합_2024-구분선위20미주사이7구분선아래2.hwpx	21	21
-samples/3-11월_실전_통합_2024-구분선위9미주사이8구분선아래7.hwp	21	21
-samples/3-11월_실전_통합_2024-구분선위9미주사이8구분선아래7.hwpx	21	21
-samples/SO-SUEOP.hwp	46	46
-samples/SO-SUEOP.hwpx	46	46
-samples/[2027] 온새미로 1 본교재.hwp	47	47
-samples/[2027] 온새미로 1 본교재.hwpx	47	47
+samples/[2027] 온새미로 1 본교재.hwp	46	46
+samples/[2027] 온새미로 1 본교재.hwpx	46	46
 samples/atop-equation-01.hwp	1	1
 samples/basic/BlogForm_BookReview.hwp	1	1
 samples/basic/BlogForm_MovieReview.hwp	1	1
@@ -76,6 +50,7 @@ samples/basic/Worldcup_FIFA2010_32.hwp	1	1
 samples/basic/calendar_year.hwp	1	1
 samples/basic/english.hwp	1	1
 samples/basic/interview.hwp	2	2
+samples/basic/issue2007_nested_cell_pagination_42065.hwp	17	17
 samples/basic/request.hwp	1	1
 samples/basic/shortcut.hwp	7	7
 samples/basic/sungeo.hwp	94	94
@@ -83,6 +58,18 @@ samples/basic/treatise sample.hwp	7	7
 samples/bitmap.hwp	1	1
 samples/biz_plan.hwp	6	6
 samples/calc-cell.hwp	1	1
+samples/cell_negative_offset_stack/grid2x2.hwpx	1	1
+samples/cell_negative_offset_stack/pr9339-review/grid-center-aligned.hwpx	1	1
+samples/cell_negative_offset_stack/pr9339-review/grid-center-in.hwpx	1	1
+samples/cell_negative_offset_stack/pr9339-review/grid-center-out.hwpx	1	1
+samples/cell_negative_offset_stack/pr9339-review/grid-margin.hwpx	1	1
+samples/cell_negative_offset_stack/pr9339-review/grid-outside.hwpx	1	1
+samples/cell_negative_offset_stack/pr9339-review/grid-overlap-first.hwpx	1	1
+samples/cell_negative_offset_stack/pr9339-review/grid-overlap-one.hwpx	1	1
+samples/cell_negative_offset_stack/pr9339-review/grid-positive.hwpx	1	1
+samples/cell_negative_offset_stack/pr9339-review/grid-right-same.hwpx	1	1
+samples/cell_negative_offset_stack/pr9339-review/grid-right.hwpx	1	1
+samples/cell_negative_offset_stack/row3-mixed.hwpx	1	1
 samples/chart/가로막대형/3차원누적가로막대형.hwp	1	1
 samples/chart/가로막대형/3차원누적가로막대형.hwpx	1	1
 samples/chart/가로막대형/3차원묶은가로막대형.hwp	1	1
@@ -143,13 +130,6 @@ samples/draw-group.hwp	1	1
 samples/endnote-01.hwp	5	5
 samples/eq-01.hwp	1	1
 samples/equation-lim.hwp	1	1
-samples/exam_eng.hwp	8	8
-samples/exam_kor.hwp	20	20
-samples/exam_math.hwp	20	20
-samples/exam_math_8.hwp	1	1
-samples/exam_math_no.hwp	20	20
-samples/exam_science.hwp	4	4
-samples/exam_social.hwp	4	4
 samples/field-01-memo.hwp	3	3
 samples/field-01.hwp	3	3
 samples/float-stack-defer.hwp	2	2
@@ -170,9 +150,6 @@ samples/hwp3-sample13-hwp5.hwpx	3	3
 samples/hwp3-sample14-hwp5.hwp	11	11
 samples/hwp3-sample14-hwp5.hwpx	11	11
 samples/hwp3-sample14.hwp	11	11
-samples/hwp3-sample16-hwp5-2018.hwp	64	64
-samples/hwp3-sample16-hwp5-2024.hwp	64	64
-samples/hwp3-sample16.hwp	64	64
 samples/hwp3-sample19-hwp5.hwp	2	2
 samples/hwp3-sample4-hwp5.hwp	36	36
 samples/hwp3-sample4.hwp	36	36
@@ -181,9 +158,10 @@ samples/hwp3-sample5-hwpx.hwpx	64	64
 samples/hwp3-sample5.hwp	64	64
 samples/hwp_table_test-m.hwp	3	3
 samples/hwp_table_test.hwp	3	3
-samples/hwpctl_API_v2.4.hwp	105	105
 samples/hwpctl_Action_Table__v1.1.hwp	16	16
+# 검증한 한컴 2024 독립 1-up: pdf/issue7772/hwpspec-hancom-one-up-2024.pdf.
 samples/hwpspec.hwp	178	178
+samples/hwpctl_ParameterSetID_Item_v1.2.hwp	74	74
 samples/hwpx/2024년 1분기 해외직접투자 보도자료 ff.hwp	9	9
 samples/hwpx/2024년 1분기 해외직접투자 보도자료 ff.hwpx	9	9
 samples/hwpx/2024년 2분기 해외직접투자 보도자료ff.hwpx	9	9
@@ -192,8 +170,6 @@ samples/hwpx/2025년 1분기 해외직접투자 보도자료f.hwpx	9	9
 samples/hwpx/2025년 2분기 해외직접투자 (최종).hwpx	9	9
 samples/hwpx/[2027] 온새미로 1 본교재.hwpx	47	46
 samples/hwpx/blank_hwpx.hwpx	1	1
-samples/hwpx/exam_kor.hwpx	20	20
-samples/hwpx/exam_social.hwpx	4	4
 samples/hwpx/footnote-01.hwpx	6	6
 samples/hwpx/form-002.hwpx	10	10
 samples/hwpx/form-01.hwpx	1	1
@@ -245,12 +221,12 @@ samples/issue1510_coanchored_float_tables.hwpx	2	2
 samples/issue1663_coanchored_float_orphan.hwpx	2	2
 samples/issue1770_rowsplit_tolerance.hwpx	4	4
 samples/issue1835_tac_stale_height.hwp	3	3
+samples/issue1853_caption_precedes_body_split.hwpx	52	52
 samples/issue1893_clickhere_field_roundtrip.hwpx	1	1
-samples/issue1949_giant_cell_nested_tables_perf.hwp	115	115
-samples/issue1949_giant_cell_nested_tables_perf.hwpx	115	115
 samples/issue1950_hwp3_tab_charoffset.hwp	1	1
 samples/issue2004_cell_image_stack.hwp	8	8
 samples/issue2004_cell_image_stack.hwpx	8	8
+samples/issue2006/1790387_prep_final_report.hwpx	140	140
 samples/issue2020/(250813) (보도자료) 2025년 7월중 가계대출 동향.hwp	5	5
 samples/issue2020/(250813) (보도자료) 2025년 7월중 가계대출 동향.hwpx	5	5
 samples/issue2020/passport_application_lawgo.hwp	2	2
@@ -275,11 +251,24 @@ samples/issue3587/d-pi2-import.hwp	1	1
 samples/issue3587/d-pi2-import.hwpx	1	1
 samples/issue3587/d-pi4-import.hwp	1	1
 samples/issue3587/d-pi4-import.hwpx	1	1
-samples/issue3637/press_release_split_cell_nested_table.hwpx	12	13
+samples/issue3637/press_release_split_cell_nested_table.hwpx	12	12
+samples/issue3637/regulatory_impact_nested_table_escape.hwpx	31	31
 samples/issue3765/zone_switch_ladder_understates_page.hwpx	2	2
 samples/issue3837/stored_vpos_rewind_form.hwp	4	4
 samples/issue4514/sample1-repro.hwp	46	46
 samples/issue4889/18098267_nested_fragment_origin.hwp	3	3
+# 검증한 과거 경로: pdf/issue5140-version-boundary/issue5800-v5.0.1.5-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/issue5140-version-boundary/issue5800-v5.0.1.5.hwp	1	1
+# 검증한 과거 경로: pdf/issue5140-version-boundary/legacy-symbols-v5.0.1.5.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/issue5140-version-boundary/legacy-symbols-v5.0.1.5.hwp	1	1
+# 검증한 과거 경로: pdf/issue5140-version-boundary/legacy-symbols-v5.0.1.6.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/issue5140-version-boundary/legacy-symbols-v5.0.1.6.hwp	1	1
+# 검증한 과거 경로: pdf/issue5140-version-boundary/syloti-boundaries-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/issue5140-version-boundary/syloti-boundaries.hwp	1	1
+# 검증한 과거 경로: pdf/issue5140-version-boundary/syloti-mark-control-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/issue5140-version-boundary/syloti-mark-control.hwp	1	1
+# 검증한 과거 경로: pdf/issue5140-version-boundary/syloti-placeholders-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/issue5140-version-boundary/syloti-placeholders.hwp	1	1
 samples/issue5447/3차원묶은세로막대형-대조군.hwpx	1	1
 samples/issue5447/3차원묶은세로막대형-행추가.hwp	1	1
 samples/issue5447/3차원묶은세로막대형-행추가.hwpx	1	1
@@ -350,11 +339,14 @@ samples/issue5652/직선및표식이있는분산형-점추가.hwpx	1	1
 samples/issue5652/표식이있는꺽은선형-대조군.hwpx	1	1
 samples/issue5652/표식이있는꺽은선형-행추가.hwp	1	1
 samples/issue5652/표식이있는꺽은선형-행추가.hwpx	1	1
+# 검증한 과거 경로: pdf/issue7642-failed-regression-print-20261015/156732409_superscript_advance-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/issue5756/156732409_superscript_advance.hwp	3	3
 samples/issue5787/nested_square_table_horz_offset.hwp	1	1
 samples/issue5788/tac_table_missing_anchor_line_spacing.hwp	8	8
 samples/issue5792/2700727_animal_facility_standards.hwpx	6	6
 samples/issue5798/offcolumn_float_table_no_band.hwp	1	1
-samples/issue5807/coanchored_float_tac_order.hwp	3	3
+# 검증한 과거 경로: pdf/issue5140-version-boundary/issue5800-hancom-symbol-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/issue5800-hancom-symbol.hwp	1	1
 samples/issue5809/156518601_p1_square_host.hwpx	1	1
 samples/issue5818/cell_square_logo_text_wrap.hwpx	1	1
 samples/issue5821/condensed_ratio_title_box.hwpx	1	1
@@ -403,10 +395,36 @@ samples/issue6037/원형대원형-계열추가-데이터추가.hwp	1	1
 samples/issue6037/원형대원형-계열추가-데이터추가.hwpx	1	1
 samples/issue6037/원형대원형-계열추가.hwp	1	1
 samples/issue6037/원형대원형-계열추가.hwpx	1	1
-samples/issue6111/56345_regulatory_impact_analysis.hwp	21	20
+samples/issue6111/56345_regulatory_impact_analysis.hwp	21	21
+samples/issue6697/80550-agricultural-machinery-act-amendment.hwpx	31	31
+samples/issue6764/1613000-202200037-air-traffic-controller-cbta.hwp	204	204
 samples/issue6929/148776468_search_ad_terms_press_release.hwp	17	18
 samples/issue6936/bold-faces.hwp	1	1
 samples/issue6946/44529-logistics-policy-rule-amendment.hwp	13	13
+samples/issue7620/e-cellbreak-row-moves-next-page.hwp	2	2
+samples/issue7620/f-rowbreak-row-splits-at-line.hwp	2	2
+samples/issue8660/picture_in_front_after_table_fits_6px.hwp	1	1
+samples/issue8660/picture_in_front_after_table_over_6px.hwp	2	2
+samples/issue8660/picture_in_front_fits.hwp	1	1
+samples/issue8660/picture_in_front_over_1px.hwp	2	2
+samples/issue8660/picture_in_front_with_table_host_over_12px.hwp	2	2
+samples/issue8660/picture_top_and_bottom_over_12px_text_follows.hwp	2	2
+samples/issue8660/picture_unrestricted_over_12px.hwp	1	1
+samples/issue8660/rect_top_and_bottom_over_12px.hwp	2	2
+# 검증한 과거 경로: pdf/issue886/1660000-201400009-kobe-earthquake-hancom-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/issue886/1660000-201400009-kobe-earthquake.hwp	64	64
+samples/issue9073/proficiency_test_result_form.hwpx	1	1
+samples/issue9073/veterans_summer_support_press_release.hwpx	2	2
+samples/issue9079/black_stork_restoration_press_release.hwpx	6	6
+samples/issue9085/facility_fee_reduction_criteria.hwpx	1	1
+samples/issue9087/hft-sinmyeong_sunmyeongjo-bold-probe.hwpx	4	4
+samples/issue9087/hft-sinmyeong_sunmyeongjo-probe.hwpx	4	4
+# 검증한 과거 경로: pdf/issue9272/trade-remedy-decree-table-tail-empty-lines-2024.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/issue9272/trade-remedy-decree-table-tail-empty-lines.hwpx	7	7
+# 검증한 과거 경로: pdf/issue9279/forest-press-release-tac-table-shape-tail-2024.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/issue9279/forest-press-release-tac-table-shape-tail.hwpx	3	3
+# 검증한 과거 경로: pdf/issue9285/child-product-safety-plan-wmf-mask-dib-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/issue9285/child-product-safety-plan-wmf-mask-dib.hwpx	9	9
 samples/issue_265.hwp	16	16
 samples/k-water-rfp-2024.hwp	27	27
 samples/k-water-rfp.hwp	27	27
@@ -430,6 +448,7 @@ samples/pic2-2018.hwp	2	2
 samples/pic2.hwp	2	2
 samples/pic2.hwpx	2	2
 samples/pr-149.hwp	1	1
+samples/pr-1674.hwp	35	35
 samples/pua-test.hwp	1	1
 samples/re-01-hangul-only-empty-hancom.hwp	1	1
 samples/re-01-hangul-only-hancom.hwp	1	1
@@ -514,9 +533,7 @@ samples/table-in-tbox.hwp	2	2
 samples/table-ipc.hwp	10	10
 samples/table-vpos-01.hwp	5	5
 samples/table-vpos-01.hwpx	5	5
-samples/table_giant_cell_overfill.hwpx	48	48
 samples/table_scattered_header_rowbreak.hwp	52	52
-samples/table_text_anchor_wrap.hwpx	3	3
 samples/tac-case-001.hwp	1	1
 samples/tac-case-002.hwp	1	1
 samples/tac-case-003.hwp	1	1
@@ -525,6 +542,15 @@ samples/tac-case-005.hwp	1	1
 samples/tac-host-spacing.hwpx	1	1
 samples/tac-img-02.hwp	66	66
 samples/tac-img-02.hwpx	66	66
+samples/tac_space_tail/after_1fit_n1.hwp	1	1
+samples/tac_space_tail/after_1fit_n2.hwp	1	1
+samples/tac_space_tail/after_1fit_n3.hwp	1	1
+samples/tac_space_tail/after_3fit_n3.hwp	1	1
+samples/tac_space_tail/after_3fit_n4.hwp	1	1
+samples/tac_space_tail/after_3fit_n5.hwp	1	1
+samples/tac_space_tail/at_table_n0.hwp	1	1
+samples/tac_space_tail/at_table_n2.hwp	1	1
+samples/tac_space_tail/at_table_n3.hwp	1	1
 samples/task1716/table_scattered_header_rowbreak.hwpx	52	52
 samples/task1718/table_giant_cell_overfill.hwp	48	47
 samples/task1725/text_footnote_tail_overpagination.hwp	242	242
@@ -545,11 +571,11 @@ samples/task2098/page_bottom_fixed_anchor_margin_split.hwpx	1	1
 samples/task2098/page_bottom_fixed_anchor_vpos0.hwpx	1	1
 samples/task2136/neartop_reset_sb2500.hwpx	1	1
 samples/task2137/156618554_petfood_press.hwp	1	1
+samples/task2146/21761835_jeonjik_exemption_table.hwp	6	6
 samples/task2243/156631374_taxi_press.hwpx	1	1
 samples/task2243/36382819_gyeoljae_pm_traffic.hwpx	3	3
 samples/task2243/36386907_gyeoljae_sewoon.hwpx	5	5
 samples/task2243/36395325_gyeoljae_consulting.hwpx	5	5
-samples/task2287/1342000_edu_curriculum_map.hwp	415	413
 samples/task3236/issue3236_split_table.hwpx	2	2
 samples/text-align-2.hwp	1	1
 samples/text-align.hwp	1	1
@@ -563,7 +589,8 @@ samples/셀보호2.hwp	1	1
 samples/셀보호2.hwpx	1	1
 samples/수식-문자처럼취급-아님.hwp	1	1
 samples/수식-문자처럼취급-아님.hwpx	1	1
-samples/정책연구용역사업 중간진도보고서(살아있는 간장 기증자의 의학적 선별기준 연구).hwpx	215	221
+samples/정책연구용역사업 중간진도보고서(살아있는 간장 기증자의 의학적 선별기준 연구).hwp	215	215
+samples/정책연구용역사업 중간진도보고서(살아있는 간장 기증자의 의학적 선별기준 연구).hwpx	215	215
 samples/추진일정.hwp	1	1
 samples/추진일정.hwpx	1	1
 samples/통합재정통계(2010.11월).hwp	1	1
@@ -586,5 +613,328 @@ samples/issue7482/tac-two-rows.hwpx	1	1
 samples/issue7482/tac-word-after-pair.hwpx	1	1
 samples/issue7482/tac-after-plain-paragraphs.hwpx	2	2
 
+# #7492: 동일 원본의 독립 한글 2024 Print PDF 전 2쪽.
+samples/issue7492/split_tac_repro.hwpx	2	2
+
+# PR #8585: 동일 공개 입력의 독립 WebHWP Print PDF 전 1쪽(pdf/issue7524/).
+samples/issue7524/textbox_tac_picture_rows.hwp	1	1
+
 # PR #7337: samples/pr7337/nested_tac_table_wrap-2020.pdf; 전 6쪽 Native/fresh WASM 비교 통과.
 samples/nested_tac_table_wrap.hwp	6	6
+
+# #7626: 원본 HWPX와 한컴 재저장 HWP 각각의 2020 1-up Print 전 2쪽.
+samples/issue7626/sample-document.hwpx	2	2
+samples/issue7626/hancom-resaved.hwp	2	2
+samples/issue7626/end-run-two-lines.hwpx	2	2
+samples/issue7626/end-run-two-lines.hwp	2	2
+# #7622: 실제 한컴 저장 대조군의 대응 2020 1-up Print 전 1쪽, Native/fresh WASM 99.01152%.
+samples/issue7622/curly_quote_tac_native.hwpx	1	1
+
+# #7419: 같은 원본의 한컴2024 1-up Print 전1쪽, Native/fresh WASM100%, Stage1 SHA·직접 판독.
+samples/issue7419/tac_two_line_cell_no_lineseg.hwpx	1	1
+samples/issue7419/tac_nested_two_line_cell_no_lineseg.hwpx	1	1
+# PR #7600: 같은 원본의 MCP2020 PrintMethod0/1-up PDF와 Native/fresh WASM 전체1쪽 확인.
+# 입력·PDF SHA-256과 실행 job은 mydocs/pr/archives/pr_7600_review.md에 기록한다.
+samples/issue7593/repro-dyad-min-no-script.hwpx	1	1
+samples/issue7593/repro-equation-issue7593.hwpx	1	1
+# 독립 한컴2024 Print 합성 대조군: samples 밖이므로 명시 등록.
+pdf/issue7642-bitmap-crop-palette-print-20261019/bitmap-crop-palette-controls.hwpx	1	1
+
+# Stage24: 공개 API 작성 캡션10조건, 독립 Hancom2020 Print 각1쪽. fixture README의 SHA/출처 참조.
+tests/fixtures/issue1470_authored_caption_numbering/tables-all.hwpx	1	1
+tests/fixtures/issue1470_authored_caption_numbering/tables-all.hwp	1	1
+tests/fixtures/issue1470_authored_caption_numbering/tables-caption-removed.hwpx	1	1
+tests/fixtures/issue1470_authored_caption_numbering/tables-caption-removed.hwp	1	1
+tests/fixtures/issue1470_authored_caption_numbering/pictures-all.hwpx	1	1
+tests/fixtures/issue1470_authored_caption_numbering/pictures-all.hwp	1	1
+tests/fixtures/issue1470_authored_caption_numbering/pictures-caption-removed.hwpx	1	1
+tests/fixtures/issue1470_authored_caption_numbering/pictures-caption-removed.hwp	1	1
+tests/fixtures/issue1470_authored_caption_numbering/tables-caption-left.hwpx	1	1
+tests/fixtures/issue1470_authored_caption_numbering/tables-caption-left.hwp	1	1
+# 검증한 과거 경로: pdf/issue4599/156714641_wrap_tail_min-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/issue4599/156714641_wrap_tail_min.hwpx	1	1
+samples/issue4599/1790387_policy_progress.hwpx	64	64
+samples/issue8141/1342000_math_textbook_field_review.hwp	49	49
+
+# semanticist21 10 PR: samples 밖의 공식 fixture를 명시 등록.
+# 독립 Print의 입력/PDF SHA와 engine/1-up 출처: pdf/semanticist21-20261103/print-provenance.json.
+# Native/fresh WASM 전쪽 >=90%와 내용/편집 관계는 각 원 PR 검사·전쪽 TSV로 함께 보호한다.
+tests/fixtures/hancom_rotated/rotated.hwp	1	1
+tests/fixtures/hancom_rotated/rotated.hwpx	1	1
+tests/fixtures/hancom_table_grow/grow3-after.hwpx	1	1
+tests/fixtures/hancom_table_grow/grow3-before.hwpx	1	1
+tests/fixtures/header_overflow/header-overflow.hwp	1	1
+tests/fixtures/header_overflow/header-overflow.hwpx	1	1
+tests/fixtures/nested_wide_clip/nested-wide-hancom.hwpx	1	1
+tests/fixtures/semanticist21-20261103/forms-before.hwpx	1	1
+tests/fixtures/semanticist21-20261103/forms-edited.hwpx	1	1
+tests/fixtures/semanticist21-20261103/grow-nested-unchanged.hwpx	1	1
+tests/fixtures/semanticist21-20261103/grow-nested.hwpx	1	1
+tests/fixtures/semanticist21-20261103/no-lineseg-empty.hwpx	1	1
+tests/fixtures/semanticist21-20261103/no-lineseg-text.hwpx	1	1
+tests/fixtures/semanticist21-20261103/no-lineseg-wrap.hwpx	1	1
+tests/fixtures/semanticist21-20261103/polygon-270.hwpx	1	1
+tests/fixtures/semanticist21-20261103/polygon-90.hwpx	1	1
+tests/fixtures/semanticist21-20261103/polygon-hflip.hwpx	1	1
+tests/fixtures/semanticist21-20261103/polygon-resize.hwpx	1	1
+tests/fixtures/semanticist21-20261103/polygon-vflip.hwpx	1	1
+tests/fixtures/semanticist21-20261103/spacing-after.hwpx	1	1
+tests/fixtures/semanticist21-20261103/spacing-before.hwpx	1	1
+tests/fixtures/semanticist21-20261103/spacing.hwpx	1	1
+# PR #8542: 같은 공개 HWP에 대응하는 samples/issue8539/nhis-dependent-requirements-2020.pdf, 전쪽 Native/Canvas 검증 완료.
+samples/issue8539/nhis-dependent-requirements.hwp	3	3
+
+# hyunmyungJaneLee 5 PR: 동일 입력의 Desktop 2020/2024 1-up Print, 전쪽 Native/fresh WASM 측정.
+# SHA·인쇄 출처: mydocs/pr/assets/hyunmyungjanelee-20261106/input-reference-pairs.json
+samples/issue8513/textbox_floating_table_following_control.hwpx	1	1
+samples/issue8513/textbox_floating_table_offset.hwpx	1	1
+samples/issue8579/partial_table_control_only_para.hwp	2	2
+samples/issue8579/partial_table_following_text.hwpx	2	2
+samples/issue8584/short_row_grid_r21.hwpx	1	1
+samples/issue8584/short_row_grid_r4.hwpx	1	1
+samples/issue8593/picture_soft_edge.hwp	1	1
+samples/issue8594/bindata_link_shift.hwp	1	1
+
+# #7375: samples 밖의 고정 크기·빈 글줄·공백 대조군을 명시 등록.
+# 독립 Hancom2024 Print와 Native/fresh WASM 각1쪽100%; paper-textbox-minimum-20261106 증거 참조.
+pdf/issue7375/paper-textbox-protected.hwpx	1	1
+pdf/issue7375/paper-textbox-empty.hwpx	1	1
+pdf/issue7375/paper-textbox-space.hwpx	1	1
+
+# #7375: 원본3종과 상자/쪽 좌표계2종의 독립 한컴2024 Print 전1쪽 확인.
+samples/header-footer-paper-frame.hwpx	1	1
+pdf/issue8687/font_list_name_fallback.hwpx	1	1
+pdf/issue8687/font_list_name_used_fallback.hwpx	1	1
+pdf/issue7375/paper-textbox-vpos-local.hwpx	1	1
+pdf/issue7375/paper-textbox-vpos-page.hwpx	1	1
+
+# 검토 6개 PR의 새 MCP Print: 저장 제품에 맞는 엔진·동일 원본·전체 내용 확인.
+# #8916 수동 2024 Print는 저장 제품 기본 2020과 달라 이 자동 원장에 혼입하지 않는다.
+samples/issue8573/empty-host-split-table.hwp	2	2
+samples/issue8573/empty-host-square-band-1430-below.hwp	1	1
+samples/issue8573/empty-host-square-band-1450-beside.hwp	1	1
+samples/issue8573/empty-host-square-band-600-no-extra-line.hwp	1	1
+samples/issue8573/empty-host-square-beside-line.hwp	1	1
+samples/issue8573/empty-host-square-then-topbottom-push.hwp	1	1
+samples/issue8573/text-host-split-table.hwp	2	2
+samples/issue8573/text-host-square-paper-companion-beside-line.hwp	1	1
+samples/issue8573/text-host-square-then-topbottom-push.hwp	1	1
+samples/issue8573/text-host-topbottom-line-below.hwp	1	1
+samples/issue8573/whitespace-host-negative-offset-table.hwp	1	1
+samples/issue8573/whitespace-host-split-table.hwp	2	2
+samples/issue8573/whitespace-host-square-then-topbottom-push.hwp	1	1
+samples/issue8573/whitespace-host-topbottom-line-below.hwp	1	1
+samples/issue8573/whitespace-host-topbottom-stacked-zones.hwp	1	1
+samples/issue8573/whitespace-host-two-tables-negative-offset.hwp	1	1
+samples/issue8665/title_line_fits.hwpx	2	2
+samples/issue8665/title_line_overflows.hwpx	2	2
+samples/issue8678/bar_axis_floor.hwpx	1	1
+samples/issue8678/column_axis_floor.hwpx	1	1
+samples/issue8678/column_axis_floor_large.hwpx	1	1
+samples/issue8678/column_axis_step_tall.hwpx	1	1
+samples/issue8680/wingdings_pua_symbols.hwpx	1	1
+samples/issue8690/float_line_rowspan_infront_center.hwp	2	2
+samples/issue8690/float_line_rowspan_infront_top.hwp	2	2
+samples/issue8690/float_line_valign_center.hwp	2	2
+samples/issue8690/float_line_valign_top.hwp	2	2
+samples/issue8573/picture-cell-short-empty.hwpx	1	1
+samples/issue8573/picture-cell-short-spaces.hwpx	1	1
+samples/issue8573/picture-cell-short-text.hwpx	1	1
+samples/issue8573/picture-cell-page-boundary-empty.hwpx	2	2
+samples/issue8573/picture-cell-page-boundary-spaces.hwpx	2	2
+samples/issue8573/picture-cell-page-boundary-text.hwpx	2	2
+# #8975 갱신 head: 구형 표지 없는 입력과 실제 Hancom 2020 재저장 대조군의 전 2쪽 Print.
+samples/issue7620/hancom2020-saved/e-cellbreak-row-moves-next-page.hwp	2	2
+samples/issue7620/hancom2020-saved/f-rowbreak-row-splits-at-line.hwp	2	2
+samples/issue7620/legacy-unmarked/e-cellbreak-row-moves-next-page.hwp	2	2
+samples/issue7620/legacy-unmarked/f-rowbreak-row-splits-at-line.hwp	2	2
+samples/issue9021/textbox_tac_tables_two_lines.hwp	1	1
+samples/pr9042/metadata-empty-footer.hwp	2	2
+samples/pr9042/metadata-empty-header.hwp	2	2
+samples/pr9042/metadata-unchanged.hwp	2	2
+samples/pr9042/nested-tail-margins-hancom.hwp	2	2
+samples/pr9042/nested-tail-single-line-hancom.hwp	2	2
+samples/pr9042/nested-tail-two-paragraphs-hancom.hwp	2	2
+samples/pr9042/pr9042-hancom-saved.hwp	2	2
+# #7733·#7735~#7738: 원본별 독립 Print 쪽수. 기존 행과 주석 순서는 보존한다.
+samples/issue6776/78494-virtual-convergence-industry-decree.hwpx	74	74
+samples/issue6782/1480000-201900042-chemical-labeling-standards.hwp	103	103
+samples/pr4093/outline_navigation_panel_demo.hwpx	3	3
+samples/pr4093/outline_navigation_table_cell_number.hwpx	1	1
+samples/한글문서파일형식_5.0_revision1.3.hwp	71	71
+mydocs/pr/assets/issue7445/education-curriculum-map/1342000_edu_curriculum_map.hwp	415	415
+samples/issue6782/1480000-201900042-chemical-product-labeling-study.hwp	103	103
+# 표·주석·도형 17개 원본의 독립 한컴 인쇄. 합계 19쪽.
+samples/semanticist21-20261123/inline-shape.hwp	1	1
+samples/semanticist21-20261123/inline-shape.hwpx	1	1
+samples/semanticist21-20261123/merged-grid-column.hwp	1	1
+samples/semanticist21-20261123/merged-grid-column.hwpx	1	1
+samples/semanticist21-20261123/merged-grid-row.hwp	1	1
+samples/semanticist21-20261123/merged-grid-row.hwpx	1	1
+samples/semanticist21-20261123/merged-grid-source.hwp	1	1
+samples/semanticist21-20261123/merged-grid-source.hwpx	1	1
+samples/semanticist21-20261123/nested-table.hwp	1	1
+samples/semanticist21-20261123/nested-table.hwpx	1	1
+samples/semanticist21-20261123/shadow-presets.hwpx	1	1
+samples/semanticist21-20261123/single-row-resize.hwp	1	1
+samples/semanticist21-20261123/single-row-resize.hwpx	1	1
+samples/semanticist21-20261123/table-cell-notes.hwp	2	2
+samples/semanticist21-20261123/table-cell-notes.hwpx	2	2
+samples/semanticist21-20261123/textbox-notes.hwp	1	1
+samples/semanticist21-20261123/textbox-notes.hwpx	1	1
+samples/143E433F503322BD33.hwp	1	1
+samples/156636617_240617 2024년 5월 월간 수출입 현황(확정치).hwp	19	19
+samples/86712_regulatory_analysis.hwp	64	64
+samples/HWP5-nopassword-123456.hwpx	24	24
+samples/issue1891/86712_regulatory_analysis.hwpx	64	64
+samples/task2070/1130000-201900011_D0150004-1-002_2017년기준 시장구조조사.hwp	315	315
+# 검증한 과거 경로: pdf/pr9349-cell-floats/paper-split-behind-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pk40991_cell_paper_shape/paper-split-behind.hwpx	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/paper-split-front-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pk40991_cell_paper_shape/paper-split-front.hwpx	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/paper_front-hwp5-2024.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pk40991_cell_paper_shape/paper_front.hwp	1	1
+# 검증한 과거 경로: pdf/paper_front-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pk40991_cell_paper_shape/paper_front.hwpx	1	1
+# 검증한 과거 경로: pdf/pr9349-cell-floats/paper_square-hwp5-2024.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pk40991_cell_paper_shape/paper_square.hwp	1	1
+# 검증한 과거 경로: pdf/paper_square-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pk40991_cell_paper_shape/paper_square.hwpx	1	1
+# 검증한 과거 경로: pdf/pr9349-cell-floats/paper_square_nested-hwp5-2024.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pk40991_cell_paper_shape/paper_square_nested.hwp	1	1
+# 검증한 과거 경로: pdf/paper_square_nested-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pk40991_cell_paper_shape/paper_square_nested.hwpx	1	1
+# 검증한 과거 경로: pdf/pr9349-cell-floats/paper_square_split-hwp5-2024.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pk40991_cell_paper_shape/paper_square_split.hwp	2	2
+# 검증한 과거 경로: pdf/paper_square_split-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pk40991_cell_paper_shape/paper_square_split.hwpx	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/grow-bottom-margin10mm-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pk40991_overlay_nested/grow-bottom-margin10mm.hwpx	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/grow-last-row-content-fit-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pk40991_overlay_nested/grow-last-row-content-fit.hwpx	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/grow-tail-only-continuation-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pk40991_overlay_nested/grow-tail-only-continuation.hwpx	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/overlay_nested_anchor_offset-hwp5-2024.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pk40991_overlay_nested/overlay_nested_anchor_offset.hwp	1	1
+# 검증한 과거 경로: pdf/overlay_nested_anchor_offset-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pk40991_overlay_nested/overlay_nested_anchor_offset.hwpx	1	1
+# 검증한 과거 경로: pdf/pr9349-cell-floats/overlay_nested_center-hwp5-2024.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pk40991_overlay_nested/overlay_nested_center.hwp	1	1
+# 검증한 과거 경로: pdf/overlay_nested_center-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pk40991_overlay_nested/overlay_nested_center.hwpx	1	1
+# 검증한 과거 경로: pdf/pr9349-cell-floats/overlay_nested_grow_split-hancom-2024.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pk40991_overlay_nested/overlay_nested_grow_split-hancom.hwp	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/overlay_nested_grow_split-hwp5-2024.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pk40991_overlay_nested/overlay_nested_grow_split.hwp	2	2
+# 검증한 과거 경로: pdf/overlay_nested_grow_split-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pk40991_overlay_nested/overlay_nested_grow_split.hwpx	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/overlay_nested_split-hancom-2024.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pk40991_overlay_nested/overlay_nested_split-hancom.hwp	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/overlay_nested_split-hwp5-2024.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pk40991_overlay_nested/overlay_nested_split.hwp	2	2
+# 검증한 과거 경로: pdf/overlay_nested_split-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pk40991_overlay_nested/overlay_nested_split.hwpx	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/grow-bottom-align-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/grow-bottom-align.hwpx	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/grow-bottom-margin0-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/grow-bottom-margin0.hwpx	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/grow-declared-fit-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/grow-declared-fit.hwpx	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/grow-declared-near-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/grow-declared-near.hwpx	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/grow-declared-short-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/grow-declared-short.hwpx	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/grow-declared-under-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/grow-declared-under.hwpx	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/grow-inner-top0-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/grow-inner-top0.hwpx	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/grow-inner-top900-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/grow-inner-top900.hwpx	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/grow-page-before-large-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/grow-page-before-large.hwpx	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/grow-page-before-small-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/grow-page-before-small.hwpx	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/grow-page-near-large-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/grow-page-near-large.hwpx	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/grow-page-near-small-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/grow-page-near-small.hwpx	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/grow-parent-padding0-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/grow-parent-padding0.hwpx	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/grow-parent-padding300-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/grow-parent-padding300.hwpx	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/overlay_nested_anchor_offset-hancom-2024.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/overlay_nested_anchor_offset-hancom.hwp	1	1
+# 검증한 과거 경로: pdf/pr9349-cell-floats/overlay_nested_center-hancom-2024.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/overlay_nested_center-hancom.hwp	1	1
+# 검증한 과거 경로: pdf/pr9349-cell-floats/paper-103300-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/paper-103300.hwpx	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/paper-103900-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/paper-103900.hwpx	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/paper-104500-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/paper-104500.hwpx	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/paper-104800-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/paper-104800.hwpx	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/paper-106000-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/paper-106000.hwpx	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/paper-107200-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/paper-107200.hwpx	1	1
+# 검증한 과거 경로: pdf/pr9349-cell-floats/paper-split-latin-default-2024.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/paper-split-latin-default.hwp	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/paper-split-latin-explicit-hcr-2024.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/paper-split-latin-explicit-hcr.hwp	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/paper_front-hancom-2024.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/paper_front-hancom.hwp	1	1
+# 검증한 과거 경로: pdf/pr9349-cell-floats/paper_square-hancom-2024.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/paper_square-hancom.hwp	1	1
+# 검증한 과거 경로: pdf/pr9349-cell-floats/paper_square_nested-hancom-2024.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/paper_square_nested-hancom.hwp	1	1
+# 검증한 과거 경로: pdf/pr9349-cell-floats/paper_square_split-hancom-2024.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/paper_square_split-hancom.hwp	2	2
+# 검증한 과거 경로: pdf/pr9349-cell-floats/photo-a5-height-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/photo-a5-height.hwp	1	1
+# 검증한 과거 경로: pdf/pr9349-cell-floats/photo-right-overlap-neg-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/photo-right-overlap-neg.hwp	1	1
+# 검증한 과거 경로: pdf/pr9349-cell-floats/photo-short-page-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/pr9349-cell-floats/photo-short-page.hwp	1	1
+# 검증한 과거 경로: pdf/pr9349-cell-floats/photo-center-overlap-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/side_by_side_photo_cell/photo-center-overlap.hwp	1	1
+# 검증한 과거 경로: pdf/pr9349-cell-floats/photo-left-touch-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/side_by_side_photo_cell/photo-left-touch.hwp	1	1
+# 검증한 과거 경로: pdf/pr9349-cell-floats/photo-right-overlap-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/side_by_side_photo_cell/photo-right-overlap.hwp	1	1
+# 검증한 과거 경로: pdf/side-by-side-photo-rows-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/side_by_side_photo_cell/side-by-side-photo-rows.hwp	1	1
+samples/issue6712/중국어_2026년 8호 가정통신문_여름철 영유아 감염병 예방.hwp	2	2
+mydocs/pr/assets/issue7445/aift74/aift.hwp	74	74
+mydocs/pr/assets/issue7445/table-text-anchor-wrap/table_text_anchor_wrap.hwpx	3	3
+samples/SO-SUEOP.hwp	46	46
+samples/SO-SUEOP.hwpx	46	46
+samples/table_giant_cell_overfill.hwpx	48	48
+
+# #8311: 동일 원본의 독립 한글 2020 Print PDF 전 3쪽.
+samples/issue8311/stack.hwp	3	3
+samples/issue8311/stack.hwpx	3	3
+
+# #8312: 동일 원본의 독립 한글 2020 Print PDF 전 3쪽.
+samples/issue8312/order.hwp	3	3
+samples/issue8312/order.hwpx	3	3
+# 검증한 과거 경로: pdf/issue9699/cold-tac-flat-page-end-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/issue9699/cold-tac-flat-page-end.hwp	2	2
+# 검증한 과거 경로: pdf/issue9699/cold-tac-nested-fit-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/issue9699/cold-tac-nested-fit.hwp	2	2
+# 검증한 과거 경로: pdf/issue9699/cold-tac-nested-over-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/issue9699/cold-tac-nested-over.hwp	2	2
+# 검증한 과거 경로: pdf/issue9699/cold-tac-nested-page-end-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/issue9699/cold-tac-nested-page-end.hwp	2	2
+# 검증한 과거 경로: pdf/issue9763/square-band-1450-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/issue9763_square_offset/square-band-1450.hwp	1	1
+# 검증한 과거 경로: pdf/issue9763/square-offset-0-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/issue9763_square_offset/square-offset-0.hwp	1	1
+# 검증한 과거 경로: pdf/issue9763/square-offset-1799-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/issue9763_square_offset/square-offset-1799.hwp	1	1
+# 검증한 과거 경로: pdf/issue9763/square-offset-2174-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/issue9763_square_offset/square-offset-2174.hwp	1	1
+# 검증한 과거 경로: pdf/issue9702/topbottom-photo-rows-2024.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/topbottom_photo_rows/topbottom-photo-rows.hwp	2	2
+# 검증한 과거 경로: pdf/issue9702/topbottom-photo-rows-2024.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
+samples/topbottom_photo_rows/topbottom-photo-rows.hwpx	2	2

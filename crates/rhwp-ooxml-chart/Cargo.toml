@@ -1,12 +1,25 @@
 [package]
-name = "rhwp-ooxml-chart"
-version = "0.1.0"
+rust-version = "1.93.1"
+include = [
+    "/Cargo.toml",
+    "/src/**",
+    "/LICENSE",
+    "/README.md"
+]
+name = "rp-rhwp-ooxml-chart"
+version = "0.1.2"
 edition = "2021"
+description = "OOXML chart parsing and model support for rhwp"
 license = "MIT"
-publish = false
+publish = ["crates-io"]
+repository = "https://github.com/shinmyungyoon/rhwp"
+readme = "README.md"
 
 [lints.clippy]
 too_many_arguments = "allow"
+
+[lib]
+name = "rhwp_ooxml_chart"
 
 [dependencies]
 quick-xml = "0.42"

@@ -2,14 +2,30 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import { hyperlinkAtPointer, hoverHyperlink, rememberHyperlinkClick, followHyperlinkClick } from './input-handler-hyperlink';
+import { hyperlinkTarget } from '@/core/hyperlink';
+import type { CellPathLike, DocumentPosition, HitTestResult } from '@/core/types';
+import type { MemoInfo } from '@/core/memo-editor';
+import { t } from '../i18n/index.ts';
 import type { ContextMenuItem } from '@/ui/context-menu';
 import { chartTargetFromSelection, matchChartRef } from '@/core/chart-data-target';
 import * as _connector from './input-handler-connector';
-import { MoveLineEndpointCommand, SetZOrderCommand } from './command';
+import { MoveConnectorMidpointCommand, MoveLineEndpointCommand, SetZOrderCommand } from './command';
 import { computeLineEndpointRecord } from './object-drag-record';
 import { emitHeaderFooterModeChanged } from './header-footer-mode';
 import { cacheTableCellBboxes, ensureTableCellBboxCache } from './table-bbox-cache';
+import { isNestedCellDescendantOfControl } from './picture-hit-policy';
 import { shouldStartPersistentTableResize } from './table-resize-updates';
+
+/** 묶음 안쪽 글상자로 적중한 경우에도 테두리는 개체 선택에 남긴다. */
+function isGroupTextHit(
+  self: any, group: { sec: number; ppi: number; ci: number; cellPath?: CellPathLike },
+  hit: HitTestResult, pageX: number, pageY: number,
+): boolean {
+  return isNestedCellDescendantOfControl(
+    { secIdx: group.sec, paraIdx: group.ppi, controlIdx: group.ci, cellPath: group.cellPath },
+    { secIdx: hit.sectionIndex, paraIdx: hit.parentParaIndex, cellPath: hit.cellPath },
+  ) && !self.isShapeBorderClick(pageX, pageY, group);
+}
 
 function protectedCellKey(hit: any): string | null {
   if (!hit || hit.isTextBox) return null;
@@ -559,6 +575,7 @@ export function onClick(this: any, e: MouseEvent): void {
                 origHorzOffset: multiMoveRefs[0].origHorzOffset,
                 origVertOffset: multiMoveRefs[0].origVertOffset,
                 startPageX: px, startPageY: py,
+                grabOffsetX: px - minX, grabOffsetY: py - minY,
                 lastPageX: px, lastPageY: py,
                 totalDeltaH: 0, totalDeltaV: 0,
                 pageIndex: pi,
@@ -594,6 +611,18 @@ export function onClick(this: any, e: MouseEvent): void {
             if (picBbox) {
               const props = this.getObjectProperties(ref);
               if (props.sizeProtect) return;
+              if (dir === 'midpoint') {
+                const axis = props.connectorMidAxis;
+                if (ref.type !== 'line' || (axis !== 'x' && axis !== 'y')) return;
+                this.connectorMidpointDrag = {
+                  ref, axis, start: axis === 'x' ? cx : cy,
+                  original: axis === 'x' ? props.connectorMidX : props.connectorMidY,
+                  zoom: this.viewportManager.getZoom(), applied: 0,
+                };
+                this.container.style.cursor = axis === 'x' ? 'ew-resize' : 'ns-resize';
+                document.addEventListener('mouseup', this.onMouseUpBound, { once: true });
+                return;
+              }
               // 직선/연결선: 끝점 핸들 드래그 (sw=시작, ne=끝)
               if (ref.type === 'line' && (dir === 'sw' || dir === 'ne')) {
                 const zoom = this.viewportManager.getZoom();
@@ -693,7 +722,9 @@ export function onClick(this: any, e: MouseEvent): void {
                 py >= picBbox.y && py <= picBbox.y + picBbox.h) {
               try {
                 const props = this.getObjectProperties(ref);
-                if (!props.treatAsChar) {
+                const editGroupText = ref.type === 'group'
+                  && isGroupTextHit(this, ref, this.wasm.hitTest(pi, px, py), px, py);
+                if (!props.treatAsChar && !editGroupText) {
                   e.preventDefault();
                   this.isPictureMoveDragging = true;
                   this.pictureMoveState = {
@@ -701,6 +732,7 @@ export function onClick(this: any, e: MouseEvent): void {
                     origHorzOffset: props.horzOffset,
                     origVertOffset: props.vertOffset,
                     startPageX: px, startPageY: py,
+                    grabOffsetX: px - picBbox.x, grabOffsetY: py - picBbox.y,
                     lastPageX: px, lastPageY: py,
                     totalDeltaH: 0, totalDeltaV: 0,
                     pageIndex: pi,
@@ -1224,7 +1256,9 @@ export function onClick(this: any, e: MouseEvent): void {
     // 그림/글상자 클릭 감지
     {
       const picHit = this.findPictureAtClick(pageIdx, pageX, pageY);
-      if (picHit) {
+      const editGroupText = picHit?.type === 'group' && e.button === 0 && !e.shiftKey
+        && isGroupTextHit(this, picHit, hit, pageX, pageY);
+      if (picHit && !editGroupText) {
         // Shift+클릭: 다중 선택 + 맨 앞으로 이동
         if (e.shiftKey && this.cursor.isInPictureObjectSelection()) {
           bringShapeToFront.call(this, picHit);
@@ -1460,22 +1494,32 @@ export function onDblClick(this: any, e: MouseEvent): void {
     // 글상자 객체 → 텍스트 편집 진입
     if (ref && ref.type === 'shape') {
       e.preventDefault();
-      // #686: ppi=0 앵커 도형 (master page 글상자 등)은 모든 페이지에 반복 표시됨.
-      // 텍스트 진입 시 cursor가 page 0으로 잡혀 뷰가 점프하므로, page 0이 아닐 때 차단.
-      if (ref.ppi === 0) {
-        const cursorPage = this.cursor.getRect()?.pageIndex ?? -1;
-        if (cursorPage !== 0) {
-          this.cursor.exitPictureObjectSelection();
-          this.pictureObjectRenderer?.clear();
-          this.eventBus.emit('picture-object-selection-changed', false);
-          this.textarea.focus();
-          return;
+      const pagePoint = this.pagePointFromClientPoint(e.clientX, e.clientY);
+      const hit = this.hitTestFromEvent(e);
+      let canEnter = false;
+      if (pagePoint && hit?.isTextBox && hit.sectionIndex === ref.sec
+          && hit.parentParaIndex === ref.ppi && hit.controlIndex === ref.ci) {
+        try {
+          const path = hit.cellPath ?? [{ controlIndex: ref.ci, cellIndex: 0, cellParaIndex: hit.cellParaIndex ?? 0 }];
+          const target = this.wasm.getCursorRectByPathNear(
+            ref.sec, ref.ppi, JSON.stringify(path), hit.charOffset, pagePoint.pageIdx,
+          );
+          // #686 protects repeated master-page objects whose editable target is
+          // on another page. Paragraph 0 alone does not establish that origin.
+          canEnter = target.pageIndex === pagePoint.pageIdx;
+        } catch {
+          // Unresolvable/repeated drawing is not a body TextBox editing target.
         }
       }
       this.cursor.exitPictureObjectSelection();
       this.pictureObjectRenderer?.clear();
       this.eventBus.emit('picture-object-selection-changed', false);
-      this.enterTextboxEditing(ref.sec, ref.ppi, ref.ci);
+      if (canEnter && hit) {
+        this.cursor.clearSelection();
+        this.cursor.moveToHit(hit);
+        this.cursor.resetPreferredX();
+        this.updateCaret();
+      }
       this.textarea.focus();
       return;
     }
@@ -1517,15 +1561,56 @@ export function onContextMenu(this: any, e: MouseEvent): void {
   const pageX = (contentX - pageLeft) / zoom;
   const pageY = (contentY - pageOffset) / zoom;
 
-  let inTable = false;
+  let hit: HitTestResult | null = null;
   try {
-    const hit = this.wasm.hitTest(pageIdx, pageX, pageY);
-    inTable = hit.parentParaIndex !== undefined && !hit.isTextBox;
-  } catch { /* hitTest 실패 시 표 밖으로 처리 */ }
+    if (pageIdx >= 0 && pageIdx < this.wasm.pageCount) hit = this.wasm.hitTest(pageIdx, pageX, pageY);
+  } catch { /* hitTest 실패 시 일반 메뉴를 표시한다. */ }
+  const inTable = hit?.parentParaIndex !== undefined && !hit.isTextBox;
 
   let items: ContextMenuItem[] = inTable
     ? this.getTableContextMenuItems()
     : this.getDefaultContextMenuItems();
+
+  if (hit && this.canEditHyperlink() && !isProtectedCellHit(this, hit)) {
+    try {
+      const generation = this.wasm.documentGeneration;
+      const location = JSON.stringify(hyperlinkTarget(hit));
+      const selection = this.getSelection() as { start: DocumentPosition; end: DocumentPosition } | null;
+      const sameText = selection && JSON.stringify(hyperlinkTarget(selection.start)) === location
+        && JSON.stringify(hyperlinkTarget(selection.end)) === location;
+      const spansBodyParagraphs = selection && selection.start.parentParaIndex === undefined
+        && selection.end.parentParaIndex === undefined && hit.parentParaIndex === undefined
+        && selection.start.sectionIndex === hit.sectionIndex && selection.end.sectionIndex === hit.sectionIndex
+        && selection.start.paragraphIndex !== selection.end.paragraphIndex;
+      const inside = sameText && hit.charOffset >= selection.start.charOffset && hit.charOffset <= selection.end.charOffset
+        || spansBodyParagraphs && hit.paragraphIndex >= selection.start.paragraphIndex
+          && hit.paragraphIndex <= selection.end.paragraphIndex
+          && (hit.paragraphIndex !== selection.start.paragraphIndex || hit.charOffset >= selection.start.charOffset)
+          && (hit.paragraphIndex !== selection.end.paragraphIndex || hit.charOffset <= selection.end.charOffset);
+      const memo = (this.wasm.getMemos() as MemoInfo[]).find(candidate => {
+        if (candidate.parentId !== null || candidate.sectionIndex !== hit!.sectionIndex
+          || candidate.paraIndex !== (hit!.parentParaIndex ?? hit!.paragraphIndex)) return false;
+        const target = this.wasm.getMemoTarget(candidate, true);
+        if (!target || JSON.stringify(hyperlinkTarget(target.start)) !== location) return false;
+        return target.highlight.length
+          ? target.highlight.some((r: { pageIndex: number; x: number; y: number; width: number; height: number }) =>
+            r.pageIndex === pageIdx && pageX >= r.x && pageX <= r.x + r.width && pageY >= r.y && pageY <= r.y + r.height)
+          : target.start.charOffset === hit.charOffset;
+      });
+      items = [...items, { type: 'separator' },
+        { type: 'command', commandId: 'insert:comment', label: t('dialog.memo.insertHere'), params: {
+          compose: 'insert', generation, position: hit, selection: inside ? selection : null,
+        } }];
+      if (memo?.editable) {
+        items.push(
+          { type: 'command', commandId: 'insert:comment', label: t('dialog.memo.editHere'),
+            params: { memoId: memo.id, compose: 'update', generation } },
+          { type: 'command', commandId: 'insert:comment', label: t('dialog.memo.delete'),
+            params: { memoId: memo.id, compose: 'remove', generation } },
+        );
+      }
+    } catch { /* 주소를 확인할 수 없는 대상에는 메모 명령을 표시하지 않는다. */ }
+  }
 
   const hyperlinkHit = hyperlinkAtPointer(this, e);
   if (hyperlinkHit) {
@@ -1557,7 +1642,35 @@ export function onContextMenu(this: any, e: MouseEvent): void {
   this.contextMenu.show(e.clientX, e.clientY, items);
 }
 
+function updateConnectorMidpointDrag(this: any, event: MouseEvent): void {
+  const drag = this.connectorMidpointDrag;
+  const rect = this.container.querySelector('#scroll-content')?.getBoundingClientRect();
+  if (!drag || !rect) return;
+  const xAxis = drag.axis === 'x';
+  const coordinate = xAxis ? event.clientX - rect.left : event.clientY - rect.top;
+  const delta = Math.round((coordinate - drag.start) / drag.zoom * (7200 / 96));
+  // 두 안쪽 점은 이동 축의 좌표가 같다. 실제 적용량만 기록해 양 끝에서도 되돌릴 수 있다.
+  const total = Math.max(-0x7fffffff, -0x80000000 - drag.original,
+    Math.min(0x7fffffff, 0x7fffffff - drag.original, delta));
+  const step = total - drag.applied;
+  if (step === 0) return;
+  const { sec, ppi, ci, cellPath } = drag.ref;
+  this.wasm.moveConnectorMidpoint(sec, ppi, ci, xAxis ? step : 0, xAxis ? 0 : step, cellPath);
+  drag.applied = total;
+  this.eventBus.emit('document-changed');
+  this.renderPictureObjectSelection();
+}
+
 export function onMouseMove(this: any, e: MouseEvent): void {
+  if (this.connectorMidpointDrag) {
+    if (!this.dragRafId) {
+      this.dragRafId = requestAnimationFrame(() => {
+        this.dragRafId = 0;
+        updateConnectorMidpointDrag.call(this, e);
+      });
+    }
+    return;
+  }
   // 연결선 드로잉 모드: 연결점 오버레이 + 프리뷰
   if (this.connectorDrawingMode) {
     const sc = this.container.querySelector('#scroll-content');
@@ -1774,6 +1887,10 @@ export function onMouseMove(this: any, e: MouseEvent): void {
           const props = this.getObjectProperties(ref);
           if (props.sizeProtect) {
             this.container.style.cursor = '';
+            return;
+          }
+          if (dir === 'midpoint') {
+            this.container.style.cursor = props.connectorMidAxis === 'x' ? 'ew-resize' : 'ns-resize';
             return;
           }
         } catch { /* ignore */ }
@@ -1996,6 +2113,26 @@ export function onMouseUp(this: any, e: MouseEvent): void {
 }
 
 function finishMouseUp(this: any, _e: MouseEvent): void {
+  const midpoint = this.connectorMidpointDrag;
+  if (midpoint) {
+    if (this.dragRafId) {
+      cancelAnimationFrame(this.dragRafId);
+      this.dragRafId = 0;
+    }
+    try {
+      updateConnectorMidpointDrag.call(this, _e);
+    } finally {
+      this.connectorMidpointDrag = null;
+      this.container.style.cursor = '';
+      if (midpoint.applied) {
+        this.executeOperation({
+          kind: 'record', command: new MoveConnectorMidpointCommand(midpoint.ref,
+            midpoint.axis === 'x' ? midpoint.applied : 0, midpoint.axis === 'y' ? midpoint.applied : 0),
+        });
+      }
+    }
+    return;
+  }
   // 그림 배치 모드 마우스업 → 삽입 실행
   if (this.imagePlacementMode && this.imagePlacementDrag && this.imagePlacementData) {
     this.finishImagePlacement(_e);
@@ -2076,6 +2213,9 @@ function finishMouseUp(this: any, _e: MouseEvent): void {
       && hfSel.start.charOffset === hfSel.end.charOffset;
     if (samePos) this.cursor.clearSelection();
   }
+
+  // 연속 형광펜 모드: 드래그로 잡은 블록에 바로 칠한다
+  this.applyHighlightPenToSelection();
 
   // [Task #779] mouseup 영역 의 updateCaret 은 scrollCaretIntoView skip.
   // 본질: cursor 변경 trigger 영역 (mousedown / drag selection move 등) 에서 이미 cursor 위치

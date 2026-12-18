@@ -2,7 +2,9 @@
 
 This fork starts from upstream commit
 [`1a76570e833917d15817415a53c09ad61ab3203f`](https://github.com/edwardkim/rhwp/commit/1a76570e833917d15817415a53c09ad61ab3203f),
-tagged `v0.8.7`. The upstream copyright and license notices remain intact.
+tagged `v0.8.7`. It incorporates upstream
+[`v0.9.2`](https://github.com/edwardkim/rhwp/commit/c5208776a4d6c53eb228ad240a5253f79934eb19).
+The upstream copyright and license notices remain intact.
 
 Implemented hardening:
 
@@ -15,7 +17,7 @@ Implemented hardening:
   container checks, XML validation, and record-framing checks.
 - Validate HWP checksum trailers and resolve CFB stream names through the
   compound-file reader, including case-equivalent protected stream names.
-- Upgrade ZIP to version 9 and require ctutils 0.4.4 or later.
+- Use ZIP 9 for HWPX and require ctutils 0.4.4 or later.
 - Refresh HWPX preview text from current body paragraphs, including on a
   no-edit save of stale preview text. Limit the excerpt to 1,000 Unicode
   scalar values. Preserve thumbnails and opaque resources.
@@ -23,7 +25,7 @@ Implemented hardening:
 This excerpt
 excludes tables and text boxes. HWP retains its existing cached-preview policy.
 
-The combined output, strict-input, dependency, and preview changes passed 10,649
+On the `v0.8.7` base, the combined hardening changes passed 10,649
 workspace tests on Rust 1.93.1, with 50 existing ignored tests and no failures.
 Native and WASM Clippy, formatting, workspace build, and test-policy checks passed.
 The filesystem controls apply to the CLI, not to library callers that write
@@ -35,6 +37,22 @@ on all model and renderer allocations. Untrusted inputs still require process
 isolation and caller-enforced resource limits.
 These changes do not provide secure redaction, exact layout, or crash-proof durability.
 
+The fork uses the Cargo package `rp-rhwp`. The library and CLI remain `rhwp`.
+The three support packages are `rp-rhwp-contracts`, `rp-rhwp-ooxml-chart`,
+and `rp-rhwp-password-crypto`. The PDF dependency remains `rhwp-svg2pdf`.
+For a local checkout, use this dependency:
+
+```toml
+rhwp = { package = "rp-rhwp", path = "../rhwp", default-features = false }
+```
+
+Run `python3 scripts/cargo_release.py` to test the archives without an upload.
+Do not publish until the owner confirms redistribution rights for all embedded data.
+The manual workflow requires a protected `crates-io` environment, a registry
+credential, and a `cargo-v0.9.2` tag on a commit reachable from `main`.
+It publishes the three support packages before the root package.
+It rejects an existing version if its checksum differs or the registry marks it as yanked.
+
 This fork is not yet a distribution-ready Cargo release. Embedded-data
 provenance and the final package contents still require review.
 The upstream project information below does not describe a published build
@@ -45,6 +63,9 @@ of this fork.
 <p align="center">
   <img src="assets/logo/logo-256.png" alt="rhwp logo" width="128" />
 </p>
+
+> **0.9.2 배포 준비:** 최신 변경·기여자·지원 범위는 [릴리즈 노트](mydocs/release/release_notes_v0.9.2.md)를 참고하세요. 실제 설치 가능 버전은 해당 배포 채널에서 확인합니다.
+
 
 <h1 align="center">rhwp</h1>
 
@@ -85,11 +106,23 @@ rhwp는 Rust + WebAssembly 기반의 오픈소스 HWP/HWPX 뷰어/에디터입�
   <img src="assets/screenshots/render-example-1.png" alt="rhwp 렌더링 예시 — KTX 노선도" width="700" />
 </p>
 
+## 0.9.2과 PDF 개발자 안내
+
+PDF를 편집 가능한 HWP/HWPX로 가져오는 기능을 CLI·Rust·WASM·Studio에서 제공합니다.
+JBIG2·JPEG 2000·ICC, 암호 인증, 자원 프로필과 취소 가능한 쪽별 진행률이 포함됩니다.
+[PDF 시작 안내](mydocs/manual/pdf_developer_onboarding.md)에서 빌드부터 첫 변환·Worker 통합까지
+따라 할 수 있습니다. [0.9.2 릴리즈 노트](mydocs/release/release_notes_v0.9.2.md)에 변경과 기여자를
+정리했습니다. **crates.io 배포는 0.9.0부터 제공합니다.** Rust 라이브러리와 Cargo 설치 CLI가
+주 대상이며, 0.9.2 게시 후에는 `rhwp = "0.9.2"` 또는
+`cargo install rhwp --version 0.9.2 --locked --bin rhwp`로 사용할 수 있습니다.
+[Rust API·feature·CLI 설치 안내](packaging/crates-io/README_PACKAGE.md)를
+참고하세요. PNG·PDF 출력·Sixel·Kitty에는 `--features native-skia`를 추가합니다.
+
 ## 로드맵
 
 혼자 뼈대를 세우고, 함께 살을 붙이고, 모두의 것으로 완성한다.
 
-현재는 **v0.8.7 — v1.0 조판 엔진 체계화**를 중심으로 작업하면서, 40명이 넘는 외부 기여자와
+현재는 **v0.9.2 — v1.0 조판 엔진 체계화**를 중심으로 작업하면서, 40명이 넘는 외부 기여자와
 두 명의 공동 유지보수자(콜레보레이터)가 참여하는 **v2.0 협업 기반**도 함께 발전시키고 있습니다.
 버전별 목표와 완료 기준, 함께 진행되는 작업, AI 활용 세부 로드맵의 위치는
 [프로젝트 로드맵](ROADMAP.md)에서 설명합니다. rhwp 업스트림에 기여할 기능과 별도 다운스트림
@@ -97,7 +130,7 @@ rhwp는 Rust + WebAssembly 기반의 오픈소스 HWP/HWPX 뷰어/에디터입�
 
 ## 현재 이정표
 
-### v0.5.0 ~ v0.8.x — 뼈대 (현재)
+### v0.5.0 ~ v0.8.x — 뼈대
 
 > 역공학 완성, 읽기/쓰기 기반 구축
 
@@ -548,6 +581,12 @@ graph TB
 - [Hyper-Waterfall 문서 체계 가이드](https://github.com/edwardkim/rhwp/wiki/Hyper‐Waterfall-문서-체계-가이드)
 - [Investigation PR 가이드](https://github.com/edwardkim/rhwp/wiki/Investigation-PR-가이드)
 - [Legal FAQ](https://github.com/edwardkim/rhwp/wiki/Legal-FAQ)
+
+## 감사의 말 (Acknowledgments)
+
+![Contributor support: OpenAI](https://img.shields.io/badge/Contributor%20support-OpenAI-64748b?style=flat-square)
+
+rhwp 기여자들의 개발과 유지보수 활동을 지원해 주신 OpenAI에 감사드립니다.
 
 ## Notice
 

@@ -5,13 +5,32 @@
 
 use std::ops::Range;
 
+mod alignment;
+use alignment::RowEnding;
+pub(crate) mod floating_shapes;
+mod picture_rows;
+pub(crate) use picture_rows::supports_picture_rows;
+mod separator_spaces;
+mod source_addresses;
+pub(crate) use source_addresses::text_logical_starts;
+mod table_rows;
+pub(crate) use table_rows::{
+    standalone_table_fragment_owner, standalone_table_fragment_owner_with_storage,
+    supports_page_square_table_rows, supports_table_text_rows,
+    supports_table_text_rows_with_storage,
+};
+
+mod stored_host;
+mod stored_square_rows;
+pub(crate) use stored_host::{plan_stored_body_wide_host, plan_stored_empty_square_host};
+
 use crate::model::{control::Control, paragraph::Paragraph, style::Alignment};
 
 use super::{
     float_placement::ObjectPlacementFrame,
     height_measurer::MeasuredTable,
     hwpunit_to_px,
-    layout::{estimate_text_width, estimate_text_width_unrounded, resolved_to_text_style},
+    layout::{estimate_text_width_unrounded, resolved_to_text_style},
     layout_frame::{FrameExclusion, LayoutFrame},
     px_to_hwpunit,
     style_resolver::{detect_lang_category, ResolvedParaStyle, ResolvedStyleSet},
@@ -24,6 +43,8 @@ pub enum InlineFlowContent {
         range: Range<usize>,
         style: u32,
         lang: usize,
+        /// 줄 안 정렬점과 실제 글꼴 기준선을 구분한다.
+        alignment_baseline: Option<f64>,
     },
     Table {
         control: usize,
@@ -31,7 +52,21 @@ pub enum InlineFlowContent {
         margin_top: f64,
     },
     /// Width-neutral object anchored to the physical text row.
-    FloatingTable { control: usize },
+    FloatingTable {
+        control: usize,
+        /// 쪽 기준 개체는 줄 회피와 동일한 프레임에서 확정한 본체 원점을 소비한다.
+        resolved_position: Option<(f64, f64)>,
+    },
+    FloatingShape {
+        control: usize,
+    },
+    /// 글자처럼 그림의 줄 상자와 실제 잉크 사이 바깥 여백.
+    Picture {
+        control: usize,
+        margin_left: f64,
+        margin_top: f64,
+        affect_line_spacing: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -43,6 +78,27 @@ pub struct InlineFlowBox {
     pub height: f64,
     pub baseline: f64,
 }
+crate::storage::clone_fields!(InlineFlowBox, {content, x, y, width, height, baseline});
+
+impl crate::storage::CloneWithStorage for InlineFlowContent {
+    fn clone_with_storage<S: crate::storage::Storage>(
+        &self,
+        _storage: &S,
+    ) -> Result<Self, S::Error> {
+        Ok(self.clone())
+    }
+}
+impl InlineFlowBox {
+    fn alignment_baseline(&self) -> f64 {
+        match self.content {
+            InlineFlowContent::Text {
+                alignment_baseline: Some(value),
+                ..
+            } => value,
+            _ => self.baseline,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct InlineFlowRow {
@@ -53,10 +109,15 @@ pub(crate) struct InlineFlowRow {
     pub height: f64,
     pub baseline: f64,
 }
+crate::storage::clone_fields!(InlineFlowRow, {boxes, x, y, width, height, baseline});
 
 /// 좌표와 높이는 같은 계산의 결과다. 확정 후 단 상대 좌표로 보관한다.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InlineFlowPlan {
+    /// 정상 저장 증언으로 확정한 빈 부동 개체 호스트의 실제 줄 예약.
+    pub(crate) stored_empty_host: bool,
+    /// 절대 전폭 개체의 예약 뒤에서 시작하는 첫 저장 부분 문단.
+    pub(crate) stored_float_host: bool,
     /// NO_LS 본문의 확정 frame 행. 원본 IR은 바꾸지 않고 fit와 paint에 함께 전달한다.
     pub(crate) text_rows: Option<Vec<crate::model::paragraph::LineSeg>>,
     /// Square table owns the object; this plan owns only its host text rows.
@@ -65,6 +126,7 @@ pub struct InlineFlowPlan {
     pub(crate) square_host_placement: Option<super::float_placement::ParagraphFloatPlacement>,
     /// Host-relative object geometry; survives after the host text has ended.
     pub(crate) square_host_exclusion: Option<FrameExclusion>,
+    pub(crate) floating_shapes: Vec<floating_shapes::FloatingShapePlacement>,
     pub start: f64,
     pub end: f64,
     pub boxes: Vec<InlineFlowBox>,
@@ -74,9 +136,40 @@ pub struct InlineFlowPlan {
     next_row_top: f64,
     fallback_font_size: f64,
 }
+crate::storage::clone_fields!(InlineFlowPlan, {stored_empty_host, stored_float_host, text_rows, square_host_control, text_spacing_before, square_host_placement, square_host_exclusion, floating_shapes, start, end, boxes, rows, carved, next_row_top, fallback_font_size});
 
 impl InlineFlowPlan {
+    /// 확정한 행의 물리 하단. 다음 줄 전진과 문단 뒤 여백을 구분한다.
+    pub(crate) fn occupied_end(&self) -> f64 {
+        // 별도 text_rows 소유자는 기존 측정 끝을 유지한다. 공통 inline
+        // 행은 실제 배제 영역을 반영한 행 상자의 하단을 그대로 소비한다.
+        if self.rows.is_empty() {
+            return self.end;
+        }
+        self.rows
+            .iter()
+            .map(|row| row.y + row.height)
+            .fold(self.start, f64::max)
+    }
+
+    /// 배제 영역이 실제로 줄을 바꿨고, 주어진 영역 중 하나가 이 문단의 세로 범위와 겹치는가.
+    /// 영역은 용지 좌표(HU), 이 plan 은 단 상대 좌표(px)다.
+    pub(crate) fn carved_by_any<'a>(
+        &self,
+        exclusions: impl IntoIterator<Item = &'a FrameExclusion>,
+        column_y: f64,
+        dpi: f64,
+    ) -> bool {
+        self.carved
+            && exclusions.into_iter().any(|exclusion| {
+                let top = hwpunit_to_px(exclusion.vertical.start, dpi) - column_y;
+                let bottom = hwpunit_to_px(exclusion.vertical.end, dpi) - column_y;
+                top < self.end && self.start < bottom
+            })
+    }
+
     pub(crate) fn relative_to(&mut self, x: f64, y: f64) {
+        floating_shapes::relative_to(&mut self.floating_shapes, y);
         self.start -= y;
         self.end -= y;
         self.next_row_top -= y;
@@ -87,6 +180,14 @@ impl InlineFlowPlan {
             p.table_left = p.table_left.map(|left| left - x);
         }
         for item in &mut self.boxes {
+            if let InlineFlowContent::FloatingTable {
+                resolved_position: Some((left, top)),
+                ..
+            } = &mut item.content
+            {
+                *left -= x;
+                *top -= y;
+            }
             item.x -= x;
             item.y -= y;
         }
@@ -120,10 +221,11 @@ impl RowMetrics {
     }
 
     fn with(self, item: &InlineFlowBox) -> Self {
+        let baseline = item.alignment_baseline();
         Self {
             width: self.width + item.width,
-            baseline: self.baseline.max(item.baseline),
-            descent: self.descent.max(item.height - item.baseline),
+            baseline: self.baseline.max(baseline),
+            descent: self.descent.max(item.height - baseline),
         }
     }
 }
@@ -131,13 +233,18 @@ impl RowMetrics {
 /// 현재 연결된 계약은 본문의 텍스트 / TAC 표 / 그림 / 구조 marker다.
 /// 다른 소유자의 수식·각주·필드를 누락시키지 않고 연결 전까지 기존 경로로 반환한다.
 pub(crate) fn supports(para: &Paragraph, width_hu: i32) -> bool {
+    if supports_picture_rows(para) {
+        return true;
+    }
     para.controls.iter().any(|c| {
         matches!(c, Control::Table(t)
         if super::height_measurer::is_tac_table_inline_in_para(t, width_hu, para))
     }) && para.controls.iter().all(|c| match c {
         Control::Table(t) => t.common.treat_as_char,
         Control::Picture(p) => !p.common.treat_as_char,
-        Control::SectionDef(_)
+        Control::Header(_)
+        | Control::Footer(_)
+        | Control::SectionDef(_)
         | Control::ColumnDef(_)
         | Control::PageNumberPos(_)
         | Control::PageNumCtrl(_) => true,
@@ -154,32 +261,76 @@ pub(crate) fn plan(
     frame: &ObjectPlacementFrame<'_>,
     preceding: &[FrameExclusion],
 ) -> Option<InlineFlowPlan> {
-    let style = styles.para_styles.get(para.para_shape_id as usize)?;
+    match plan_with_storage(
+        para,
+        para_index,
+        styles,
+        tables,
+        frame,
+        preceding,
+        &crate::storage::Unbounded,
+    ) {
+        Ok(value) => value,
+        Err(never) => match never {},
+    }
+}
+
+pub(crate) fn plan_with_storage<S: crate::storage::Storage>(
+    para: &Paragraph,
+    para_index: usize,
+    styles: &ResolvedStyleSet,
+    tables: &[MeasuredTable],
+    frame: &ObjectPlacementFrame<'_>,
+    preceding: &[FrameExclusion],
+    storage: &S,
+) -> Result<Option<InlineFlowPlan>, S::Error> {
+    let Some(style) = styles.para_styles.get(para.para_shape_id as usize) else {
+        return Ok(None);
+    };
+    let picture_rows = supports_picture_rows(para);
     let top = frame.paragraph_y + style.spacing_before;
-    let positions = para.control_text_positions();
-    let chars: Vec<_> = para.text.chars().collect();
-    let mut controls: Vec<_> = positions.into_iter().enumerate().collect();
-    controls.sort_by_key(|&(ci, position)| (position, ci));
+    // 가시 글자가 없는 문단의 개체 순번은 문자 위치가 아니다. 각 개체의
+    // 순서를 유지해 토큰으로 넣고, 공통 줄 구성 결과가 같은 줄 수용 여부와 줄 소유를 결정한다.
+    let positions = if para.text.is_empty() {
+        storage.filled(para.controls.len(), 0)?
+    } else {
+        para.try_control_text_positions(storage)?
+    };
+    let chars: Vec<_> = storage.collect(para.text.chars())?;
+    let mut controls: Vec<_> = storage.collect(positions.iter().copied().enumerate())?;
+    storage.stable_sort_by(&mut controls, |a, b| (a.1, a.0).cmp(&(b.1, b.0)))?;
     let mut controls = controls.into_iter().peekable();
     let mut atoms = Vec::new();
     for position in 0..=chars.len() {
         while controls.peek().is_some_and(|&(_, p)| p <= position) {
-            let (ci, _) = controls.next()?;
+            let Some((ci, _)) = controls.next() else {
+                return Ok(None);
+            };
             match &para.controls[ci] {
                 Control::Table(table) if !table.common.treat_as_char => {
-                    atoms.push(Atom::Box(InlineFlowBox {
-                        content: InlineFlowContent::FloatingTable { control: ci },
-                        x: 0.0,
-                        y: 0.0,
-                        width: 0.0,
-                        height: 0.0,
-                        baseline: 0.0,
-                    }));
+                    storage.push(
+                        &mut atoms,
+                        Atom::Box(InlineFlowBox {
+                            content: InlineFlowContent::FloatingTable {
+                                control: ci,
+                                resolved_position: None,
+                            },
+                            x: 0.0,
+                            y: 0.0,
+                            width: 0.0,
+                            height: 0.0,
+                            baseline: 0.0,
+                        }),
+                    )?;
                 }
+                Control::Shape(_) => atoms.push(Atom::Box(floating_shapes::anchor(ci))),
                 Control::Table(table) => {
                     let measured = tables
                         .iter()
-                        .find(|m| m.para_index == para_index && m.control_index == ci)?;
+                        .find(|m| m.para_index == para_index && m.control_index == ci);
+                    let Some(measured) = measured else {
+                        return Ok(None);
+                    };
                     let left = hwpunit_to_px(i32::from(table.outer_margin_left), frame.dpi);
                     let right = hwpunit_to_px(i32::from(table.outer_margin_right), frame.dpi);
                     let top = hwpunit_to_px(i32::from(table.outer_margin_top), frame.dpi);
@@ -192,22 +343,34 @@ pub(crate) fn plan(
                         style.line_spacing,
                         frame.dpi,
                     );
-                    atoms.push(Atom::Box(InlineFlowBox {
-                        content: InlineFlowContent::Table {
-                            control: ci,
-                            margin_left: left,
-                            margin_top: top,
-                        },
-                        x: 0.0,
-                        y: 0.0,
-                        width: hwpunit_to_px(table.common.width as i32, frame.dpi) + left + right,
-                        height,
-                        baseline: hwpunit_to_px(metrics.baseline_distance, frame.dpi),
-                    }));
+                    storage.push(
+                        &mut atoms,
+                        Atom::Box(InlineFlowBox {
+                            content: InlineFlowContent::Table {
+                                control: ci,
+                                margin_left: left,
+                                margin_top: top,
+                            },
+                            x: 0.0,
+                            y: 0.0,
+                            width: hwpunit_to_px(table.common.width as i32, frame.dpi)
+                                + left
+                                + right,
+                            height,
+                            baseline: hwpunit_to_px(metrics.baseline_distance, frame.dpi),
+                        }),
+                    )?;
                 }
                 Control::Picture(picture) => {
-                    if let Some(exclusion) = frame.picture_exclusion(picture) {
-                        atoms.push(Atom::Float(exclusion));
+                    if picture.common.treat_as_char {
+                        storage.push(
+                            &mut atoms,
+                            Atom::Box(picture_rows::picture_box(picture, ci, style, frame.dpi)),
+                        )?;
+                    } else if let Some(exclusion) =
+                        frame.picture_exclusion(picture, para, ci, styles)
+                    {
+                        storage.push(&mut atoms, Atom::Float(exclusion))?;
                     }
                 }
                 _ => {}
@@ -225,25 +388,38 @@ pub(crate) fn plan(
             .unwrap_or(position as u32);
         let cs = super::composer::find_active_char_shape(&para.char_shapes, stream_position);
         let lang = detect_lang_category(ch);
-        let text_style = resolved_to_text_style(styles, cs, lang);
-        let width = if ch == ' ' {
-            estimate_text_width_unrounded(" ", &text_style)
+        let text_style = super::layout::try_resolved_to_text_style(styles, cs, lang, storage)?;
+        // 같은 글리프 전진량을 줄 수용과 실제 box 원점에 보존한다.
+        // 문자마다 정수 px로 반올림하면 긴 prefix의 줄 경계가 달라진다.
+        let text = storage.chars(std::iter::once(ch))?;
+        let width = estimate_text_width_unrounded(&text, &text_style);
+        // 표시 relSz는 글리프 크기다. 새 그림 글줄도 일반 문단과 같이
+        // 선언 글자 크기를 줄 상자·간격에 사용하고 표시 크기는 style에 보존한다.
+        let line_font_size = if picture_rows {
+            styles
+                .char_styles
+                .get(cs as usize)
+                .map_or(text_style.font_size, |s| s.font_size)
         } else {
-            estimate_text_width(&ch.to_string(), &text_style)
+            text_style.font_size
         };
         let metrics = super::composer::frame_metrics_for_line(
-            text_style.font_size,
+            line_font_size,
             12.0,
             style.line_spacing_type,
             style.line_spacing,
             frame.dpi,
         );
         let height = hwpunit_to_px(metrics.line_height, frame.dpi);
+        let alignment_baseline = (picture_rows && style.vertical_alignment != 0).then(|| {
+            height * super::composer::inline_picture_ascent_ratio(style.vertical_alignment)
+        });
         let mut item = InlineFlowBox {
             content: InlineFlowContent::Text {
                 range: position..position + 1,
                 style: cs,
                 lang,
+                alignment_baseline,
             },
             x: 0.0,
             y: 0.0,
@@ -256,43 +432,81 @@ pub(crate) fn plan(
                 range: position..position,
                 style: cs,
                 lang,
+                alignment_baseline,
             };
             item.width = 0.0;
-            atoms.push(Atom::Break(item));
+            storage.push(&mut atoms, Atom::Break(item))?;
         } else {
-            atoms.push(Atom::Box(item));
+            storage.push(&mut atoms, Atom::Box(item))?;
         }
     }
     if controls.peek().is_some() {
         // 범위 밖 anchor를 누락시킨 부분 결과를 확정하지 않는다.
-        return None;
+        return Ok(None);
+    }
+    if picture_rows {
+        if let Some(anchor) = picture_rows::empty_host_text_box(para, styles, style, frame.dpi) {
+            atoms.push(Atom::Box(anchor));
+        }
+    }
+    // 글자처럼 그림으로 끝나는 문단은 문단 끝 표시의 글자 모양이 마지막 줄 높이와
+    // 끝 캐럿을 정한다. 저장 줄 경로와 같도록 폭 0인 끝 상자를 둔다. 표로 끝나는 문단은
+    // 한컴 인쇄처럼 표 줄 높이만 쓴다(issue_6776).
+    if matches!(
+        atoms.last(),
+        Some(Atom::Box(InlineFlowBox {
+            content: InlineFlowContent::Picture { .. },
+            ..
+        }))
+    ) {
+        let end = chars.len();
+        let cs = super::composer::find_active_char_shape(
+            &para.char_shapes,
+            para.char_count.saturating_sub(1),
+        );
+        let font_size = styles
+            .char_styles
+            .get(cs as usize)
+            .map_or(12.0, |s| s.font_size);
+        let metrics = super::composer::frame_metrics_for_line(
+            font_size,
+            12.0,
+            style.line_spacing_type,
+            style.line_spacing,
+            frame.dpi,
+        );
+        let height = hwpunit_to_px(metrics.line_height, frame.dpi);
+        let alignment_baseline = (picture_rows && style.vertical_alignment != 0).then(|| {
+            height * super::composer::inline_picture_ascent_ratio(style.vertical_alignment)
+        });
+        storage.push(
+            &mut atoms,
+            Atom::Box(InlineFlowBox {
+                content: InlineFlowContent::Text {
+                    range: end..end,
+                    style: cs,
+                    lang: 0,
+                    alignment_baseline,
+                },
+                x: 0.0,
+                y: 0.0,
+                width: 0.0,
+                height,
+                baseline: hwpunit_to_px(metrics.baseline_distance, frame.dpi),
+            }),
+        )?;
     }
     // Reuse the composer's language/style word boundaries. A word that fits
     // a whole line moves together; an overlong word retains character fallback.
-    let word_ranges = super::composer::text_word_ranges(para, styles);
+    let word_ranges = super::composer::text_word_ranges_with_storage(para, styles, storage)?;
     let mut words = word_ranges.iter().peekable();
     let mut word_metrics = std::collections::BTreeMap::new();
-    let mut separator_spaces = std::collections::BTreeSet::new();
-    let mut followed_by_flow = false;
-    for atom in atoms.iter().rev() {
-        match atom {
-            Atom::Box(InlineFlowBox {
-                content: InlineFlowContent::Text { range, .. },
-                ..
-            }) if !range.is_empty() && chars[range.clone()].iter().all(|ch| *ch == ' ') => {
-                if followed_by_flow {
-                    separator_spaces.insert(range.start);
-                }
-            }
-            Atom::Box(InlineFlowBox {
-                content: InlineFlowContent::Text { .. } | InlineFlowContent::Table { .. },
-                ..
-            }) => followed_by_flow = true,
-            // A floating anchor owns its authored physical row. Spaces before
-            // it cannot be consumed as separators before the next flow box.
-            _ => followed_by_flow = false,
-        }
-    }
+    let mut attached_word_metrics = std::collections::BTreeMap::new();
+    let spaces = separator_spaces::classify_with_storage(&atoms, &chars, storage)?;
+    // 문단 끝 공백 걸기는 줄 머리 글자처럼 취급 표 하나와 공백뿐인 문단에만 쓴다.
+    // 표 앞 공백·가시 글자·다른 글자처럼 취급 개체(두 번째 표 등)가 있으면 넘친
+    // 끝 공백은 다음 줄로 넘어가 그 줄 높이를 정한다(한/글 2020 Print 실측).
+    let hang_paragraph_tail = crate::renderer::tac_table_host_text_is_line_tail(para);
     let mut index = 0;
     while index < atoms.len() {
         let Atom::Box(first) = &atoms[index] else {
@@ -320,6 +534,7 @@ pub(crate) fn plan(
             continue;
         };
         let start = first_range.start;
+        let mut end = start;
         let mut metrics = RowMetrics::default();
         while let Some(Atom::Box(item)) = atoms.get(index) {
             let InlineFlowContent::Text { range, .. } = &item.content else {
@@ -328,19 +543,38 @@ pub(crate) fn plan(
             if !word.contains(&range.start) {
                 break;
             }
+            end = range.end;
             metrics = metrics.with(item);
             index += 1;
         }
-        word_metrics.insert(start, metrics);
+        storage.insert_tree_map(&mut word_metrics, start, metrics)?;
+        if let Some(Atom::Box(next)) = atoms.get(index) {
+            if matches!(next.content, InlineFlowContent::Table { .. }) {
+                // 구분 공백 없이 붙은 TAC는 앞 어절의 수용 후보에 속한다.
+                // 글자의 줄 끝을 허용하는 문단은 결합 폭이 한 줄보다 크면 표 앞에서 나눈다.
+                let can_break = super::composer::can_break_after_text_token(
+                    &chars[start..end],
+                    style.korean_break_unit,
+                );
+                storage.insert_tree_map(
+                    &mut attached_word_metrics,
+                    start,
+                    (metrics.with(next), can_break),
+                )?;
+            }
+        }
     }
-    let mut exclusions = preceding.to_vec();
+    let mut exclusions = storage.collect(preceding.iter().cloned())?;
     let horizontal = frame.container.x..frame.container.x + frame.container.width;
     let mut result = InlineFlowPlan {
+        stored_empty_host: false,
+        stored_float_host: false,
         text_rows: None,
         square_host_control: None,
         text_spacing_before: None,
         square_host_placement: None,
         square_host_exclusion: None,
+        floating_shapes: Vec::new(),
         start: frame.paragraph_y,
         end: top,
         boxes: Vec::new(),
@@ -355,36 +589,50 @@ pub(crate) fn plan(
     };
     let mut row = Vec::new();
     let mut row_metrics = RowMetrics::default();
-    for atom in atoms {
+    // 이 줄 끝에 더 걸 수 있는 부동 앵커 앞 꼬리 공백 수(넘친 첫 공백에서 정한다).
+    let mut float_tail_hang: Option<usize> = None;
+    // 이 줄에서 건 꼬리 공백이 시작하는 줄 안 위치.
+    let mut float_tail_hung_from: Option<usize> = None;
+    let atom_count = atoms.len();
+    for (index, atom) in atoms.into_iter().enumerate() {
         match atom {
             Atom::Float(exclusion) => {
                 // 후행 anchor가 선행 텍스트/표를 소급 이동시키지 않는다.
-                finish_row(
+                let Some(()) = finish_row_with_storage(
                     &mut result,
                     &mut row,
                     &horizontal,
                     &exclusions,
                     style,
                     frame.dpi,
-                    Some(&chars),
-                )?;
-                exclusions.push(exclusion);
+                    RowEnding::Forced(&chars),
+                    float_tail_hung_from,
+                    storage,
+                )?
+                else {
+                    return Ok(None);
+                };
+                storage.push(&mut exclusions, exclusion)?;
                 row_metrics = RowMetrics::default();
             }
             Atom::Break(empty_line) => {
-                // Consecutive authored breaks reserve real lines even without ink.
-                if row.is_empty() {
-                    row.push(empty_line);
-                }
-                finish_row(
+                // 작성 개행의 글자 크기도 현재 줄의 기준선·높이를 소유한다.
+                // 폭 0 상자로 빈 줄과 연속 개행의 공간도 같은 결과에 보존한다.
+                storage.push(&mut row, empty_line)?;
+                let Some(()) = finish_row_with_storage(
                     &mut result,
                     &mut row,
                     &horizontal,
                     &exclusions,
                     style,
                     frame.dpi,
-                    Some(&chars),
-                )?;
+                    RowEnding::Forced(&chars),
+                    float_tail_hung_from,
+                    storage,
+                )?
+                else {
+                    return Ok(None);
+                };
                 row_metrics = RowMetrics::default();
             }
             Atom::Box(mut item) => {
@@ -393,103 +641,290 @@ pub(crate) fn plan(
                     .all(|v| v.is_finite())
                     || item.width < 0.0
                     || (item.height <= 0.0
-                        && !matches!(item.content, InlineFlowContent::FloatingTable { .. }))
+                        && !matches!(
+                            item.content,
+                            InlineFlowContent::FloatingTable { .. }
+                                | InlineFlowContent::FloatingShape { .. }
+                        ))
                 {
-                    return None;
+                    return Ok(None);
                 }
                 let row_horizontal =
                     paragraph_row_horizontal(&horizontal, style, result.boxes.is_empty());
                 let row_width = row_horizontal.end - row_horizontal.start;
+                if row.is_empty() {
+                    float_tail_hang = None;
+                    float_tail_hung_from = None;
+                }
+                // 부동 앵커 또는 줄 머리의 표 뒤 꼬리 공백은 일반 글줄의 공백 걸기를 따른다.
+                // 넘친 첫 공백을 줄 끝에 걸고, 바로 앞이 글자나 글자처럼 개체면 하나 더 건다.
+                // 나머지는 다음 줄로 넘긴다. 한/글은 이 공백 글자 크기로 다음 줄 높이를 정한다.
+                if let InlineFlowContent::Text { range, .. } = &item.content {
+                    if (spaces.float_tail.contains(&range.start)
+                        || (hang_paragraph_tail && spaces.trailing.contains(&range.start)))
+                        && row_metrics.width + item.width > row_width + 0.01
+                        && separator_spaces::has_flow_content(&row, &chars)
+                    {
+                        let left = *float_tail_hang.get_or_insert_with(|| {
+                            let after_object = matches!(
+                                row.last().map(|last| &last.content),
+                                Some(
+                                    InlineFlowContent::Table { .. }
+                                        | InlineFlowContent::Picture { .. }
+                                )
+                            );
+                            let after_char = range
+                                .start
+                                .checked_sub(1)
+                                .is_some_and(|previous| !chars[previous].is_whitespace());
+                            if after_object || after_char {
+                                2
+                            } else {
+                                1
+                            }
+                        });
+                        if left > 0 {
+                            float_tail_hung_from.get_or_insert(row.len());
+                            item.width = 0.0;
+                            row_metrics = row_metrics.with(&item);
+                            storage.push(&mut row, item)?;
+                            float_tail_hang = Some(left - 1);
+                            // 마지막 공백까지 이 줄이 소유하면 문단 끝 정렬을 적용한다.
+                            // 그래야 줄 안에 들어간 밑줄 공백이 정렬 폭에 남는다(#497).
+                            if left == 1 && index + 1 < atom_count {
+                                let Some(()) = finish_row_with_storage(
+                                    &mut result,
+                                    &mut row,
+                                    &horizontal,
+                                    &exclusions,
+                                    style,
+                                    frame.dpi,
+                                    RowEnding::Soft(&chars),
+                                    float_tail_hung_from,
+                                    storage,
+                                )?
+                                else {
+                                    return Ok(None);
+                                };
+                                row_metrics = RowMetrics::default();
+                                float_tail_hang = None;
+                                float_tail_hung_from = None;
+                            }
+                            continue;
+                        }
+                    }
+                }
+                // 개체 앞 작성 공백 그룹의 첫 공백만 우단 밖으로 전진한다.
+                // 그룹의 후속 공백이 처음 넘쳤다는 이유로 hanging하지 않는다.
+                let object_separator = matches!(&item.content, InlineFlowContent::Text { range, .. }
+                    if spaces.object.contains(&range.start));
+                let first_overhang_space = matches!(&item.content, InlineFlowContent::Text { range, .. }
+                    if spaces.first_object.contains(&range.start))
+                    && separator_spaces::has_flow_content(&row, &chars)
+                    && row_metrics.width <= row_width + 0.01
+                    && row_metrics.width + item.width > row_width + 0.01;
+                // 줄보다 넓은 첫 개체와 같은 위치의 공백은 개체와 함께
+                // 소유한다. 다음 공백의 cut은 기존 재조판과 같은 계약으로 정한다.
+                let oversized_cut = match (&item.content, row.first()) {
+                    (InlineFlowContent::Text { range, .. }, Some(first))
+                        if spaces.wrap.contains(&range.start) && first.width > row_width =>
+                    {
+                        let control = match &first.content {
+                            InlineFlowContent::Table { control, .. }
+                            | InlineFlowContent::Picture { control, .. } => Some(*control),
+                            _ => None,
+                        };
+                        control.and_then(|control| {
+                            positions.get(control).map(|&start| {
+                                let object_end = (range.start == start)
+                                    .then(|| (px_to_hwpunit(first.width, frame.dpi), 0));
+                                super::composer::overflowing_space_cut(
+                                    start,
+                                    range.start,
+                                    px_to_hwpunit(row_metrics.width + item.width, frame.dpi),
+                                    0,
+                                    px_to_hwpunit(row_width, frame.dpi),
+                                    object_end,
+                                )
+                            })
+                        })
+                    }
+                    _ => None,
+                };
+                let keep_oversized_space = matches!(oversized_cut, Some(None));
+                let absorb_oversized_space = matches!(oversized_cut,
+                    Some(Some(cut)) if matches!(&item.content,
+                        InlineFlowContent::Text { range, .. } if cut == range.end));
                 // A separator consumed by a soft wrap remains in the source
                 // row. It must not create a whitespace-only row before the
                 // next word/table. Space-only paragraphs and authored breaks
                 // retain their real line boxes.
                 if matches!(&item.content, InlineFlowContent::Text { range, .. }
-                    if separator_spaces.contains(&range.start))
+                    if spaces.wrap.contains(&range.start))
                     && row_metrics.width + item.width > row_width + 0.01
-                    && row.iter().any(|existing| match &existing.content {
-                        InlineFlowContent::Text { range, .. } => {
-                            chars[range.clone()].iter().any(|ch| !ch.is_whitespace())
-                        }
-                        InlineFlowContent::Table { .. } => true,
-                        InlineFlowContent::FloatingTable { .. } => false,
-                    })
+                    && !first_overhang_space
+                    && !keep_oversized_space
+                    && separator_spaces::has_flow_content(&row, &chars)
                 {
                     item.width = 0.0;
+                    // 개체 앞의 넘친 공백은 앞 줄에서 소비하고 그 줄을 끝낸다.
+                    // 이후 작성된 공백은 다음 물리 줄에 남아 개체의 전진량과
+                    // 함께 fit한다. 모두 폭 0으로 흡수하면 표 소유 줄을 잃는다.
+                    if object_separator || absorb_oversized_space {
+                        storage.push(&mut row, item)?;
+                        let Some(()) = finish_row_with_storage(
+                            &mut result,
+                            &mut row,
+                            &horizontal,
+                            &exclusions,
+                            style,
+                            frame.dpi,
+                            RowEnding::Soft(&chars),
+                            float_tail_hung_from,
+                            storage,
+                        )?
+                        else {
+                            return Ok(None);
+                        };
+                        row_metrics = RowMetrics::default();
+                        continue;
+                    }
                 }
                 let lookahead = match &item.content {
-                    InlineFlowContent::Text { range, .. } => word_metrics
+                    InlineFlowContent::Text { range, .. } => attached_word_metrics
                         .get(&range.start)
-                        .filter(|metrics| metrics.width <= row_width + 0.01)
-                        .copied()
+                        .filter(|(metrics, can_break)| {
+                            // 글자 뒤에서 줄을 나눌 수 있으면 남은 폭에 표까지
+                            // 들어갈 때만 합쳐 본다. 표가 넘쳐도 끝 글자는 앞 줄을 소유한다.
+                            !can_break || row_metrics.width + metrics.width <= row_width + 0.01
+                        })
+                        .map(|(metrics, _)| *metrics)
+                        .or_else(|| {
+                            word_metrics
+                                .get(&range.start)
+                                .filter(|metrics| metrics.width <= row_width + 0.01)
+                                .copied()
+                        })
                         .unwrap_or_else(|| RowMetrics::default().with(&item)),
                     _ => RowMetrics::default().with(&item),
                 };
                 let moves_existing_row = if row.is_empty() {
                     false
                 } else {
-                    let old = row_geometry(
+                    let Some(old) = row_geometry_with_storage(
                         row_metrics,
                         &row_horizontal,
                         result.next_row_top,
                         &exclusions,
                         style,
                         frame.dpi,
-                    )?;
-                    let next = row_geometry(
+                        storage,
+                    )?
+                    else {
+                        return Ok(None);
+                    };
+                    let Some(next) = row_geometry_with_storage(
                         row_metrics.combined(lookahead),
                         &row_horizontal,
                         result.next_row_top,
                         &exclusions,
                         style,
                         frame.dpi,
-                    )?;
+                        storage,
+                    )?
+                    else {
+                        return Ok(None);
+                    };
                     next.1 > old.1 + 0.01
                 };
+                // 전진폭이 없는 상자(문단 끝 표시 등)는 줄 폭을 늘리지 않으므로 줄을
+                // 넘기는 원인이 될 수 없다. 줄보다 넓은 첫 개체로 이미 넘친 줄에서도
+                // 그 줄에 남는다 — 한/글은 넓은 글자처럼 그림 뒤 문단 끝을 그림 줄에 둔다.
                 if !row.is_empty()
-                    && (row_metrics.width + lookahead.width > row_width + 0.01
-                        || moves_existing_row)
+                    && ((lookahead.width > 0.0
+                        && row_metrics.width + lookahead.width > row_width + 0.01
+                        && !first_overhang_space
+                        && !keep_oversized_space)
+                        || (moves_existing_row && !keep_oversized_space))
                 {
-                    finish_row(
+                    let Some(()) = finish_row_with_storage(
                         &mut result,
                         &mut row,
                         &horizontal,
                         &exclusions,
                         style,
                         frame.dpi,
-                        Some(&chars),
-                    )?;
+                        RowEnding::Soft(&chars),
+                        float_tail_hung_from,
+                        storage,
+                    )?
+                    else {
+                        return Ok(None);
+                    };
                     row_metrics = RowMetrics::default();
                 }
                 row_metrics = row_metrics.with(&item);
-                row.push(item);
+                storage.push(&mut row, item)?;
             }
         }
     }
-    finish_row(
+    let paragraph_end_trailing = alignment::paragraph_end_aligned_trailing_spaces(
+        &row,
+        &chars,
+        style.alignment,
+        |char_style| {
+            styles
+                .char_styles
+                .get(char_style as usize)
+                .is_some_and(|cs| cs.underline != crate::model::style::UnderlineType::None)
+        },
+    );
+    let Some(()) = finish_row_with_storage(
         &mut result,
         &mut row,
         &horizontal,
         &exclusions,
         style,
         frame.dpi,
-        None,
-    )?;
-    result.end = result.end.max(result.next_row_top) + style.spacing_after;
-    (result.start.is_finite() && result.end.is_finite()).then_some(result)
+        RowEnding::ParagraphEnd {
+            chars: &chars,
+            trailing_spaces: paragraph_end_trailing,
+            mark_font_size: super::unstored_control_paragraph_end_font_size(para, styles),
+        },
+        float_tail_hung_from,
+        storage,
+    )?
+    else {
+        return Ok(None);
+    };
+    // Percent 간격의 다음 원점은 물리 점유 하단과 다르다. 음수 간격도
+    // 줄 구성 결과대로 전진시키며 쪽 수용은 occupied_end로 따로 판단한다.
+    result.end = if style.line_spacing_type == crate::model::style::LineSpacingType::Percent {
+        result.next_row_top
+    } else {
+        result.end.max(result.next_row_top)
+    } + style.spacing_after;
+
+    Ok((result.start.is_finite() && result.end.is_finite()).then_some(result))
 }
 
-fn finish_row(
+/// `hung_from`: 줄 끝에 건 부동 앵커 앞 꼬리 공백이 시작하는 줄 안 위치. 건 공백은 줄간격
+/// 글자 크기를 키울 수만 있고 줄이지는 않는다. 웹한글기안기 인쇄 실측(`samples/tac_space_tail`):
+/// 16pt 런의 글자처럼 표 줄에 13pt 공백을 걸어도 줄간격은 16pt, 20pt 공백을 걸면 20pt 다.
+#[allow(clippy::too_many_arguments)]
+fn finish_row_with_storage<S: crate::storage::Storage>(
     plan: &mut InlineFlowPlan,
     row: &mut Vec<InlineFlowBox>,
     horizontal: &Range<f64>,
     exclusions: &[FrameExclusion],
     style: &ResolvedParaStyle,
     dpi: f64,
-    trim_separator_spaces: Option<&[char]>,
-) -> Option<()> {
+    ending: RowEnding<'_>,
+    hung_from: Option<usize>,
+    storage: &S,
+) -> Result<Option<()>, S::Error> {
     if row.is_empty() {
-        return Some(());
+        return Ok(Some(()));
     }
     let mut row_metrics = row
         .iter()
@@ -508,58 +943,113 @@ fn finish_row(
     }
     let baseline = row_metrics.baseline;
     let height = row_metrics.baseline + row_metrics.descent;
-    if let Some(chars) = trim_separator_spaces {
-        // Spaces consumed before a soft wrap or authored break do not move
-        // the centered/right-aligned ink. Paragraph-end spaces remain authored.
+    if let Some(chars) = ending.trimmed_chars() {
+        // 개행 메트릭 상자는 폭 0이며 후행 공백 조회를 막지 않는다.
+        // 줄 경계에서 소비한 공백은 가운데·오른쪽 잉크 정렬을 밀지 않는다.
         row_metrics.width -= row
             .iter()
             .rev()
             .take_while(|item| {
                 matches!(&item.content, InlineFlowContent::Text { range, .. }
-                    if !range.is_empty() && chars[range.clone()].iter().all(|ch| *ch == ' '))
+                    if chars[range.clone()].iter().all(|ch| *ch == ' '))
             })
             .map(|item| item.width)
             .sum::<f64>();
     }
+    // 문단 끝 줄은 호출자가 정한 말미 공백만 정렬 폭에서 뺀다. 상자의 전진량은
+    // 그대로 두어 글자 원점·커서 위치는 바뀌지 않는다.
+    row_metrics.width -= row
+        .iter()
+        .rev()
+        .take(ending.paragraph_end_trimmed_boxes())
+        .map(|item| item.width)
+        .sum::<f64>();
     let row_horizontal = paragraph_row_horizontal(horizontal, style, plan.boxes.is_empty());
-    let (mut x, y, carved) = row_geometry(
+    let Some((mut x, y, carved, available_width)) = row_geometry_with_storage(
         row_metrics,
         &row_horizontal,
         plan.next_row_top,
         exclusions,
         style,
         dpi,
-    )?;
+        storage,
+    )?
+    else {
+        return Ok(None);
+    };
     plan.carved |= carved;
+    // 같은 확정 줄의 분배 전진을 측정 결과와 실제 글자 원점에 함께 보존한다.
+    let gaps = alignment::gaps_with_storage(
+        row,
+        ending,
+        style.alignment,
+        available_width - row_metrics.width,
+        storage,
+    )?;
+    row_metrics.width += gaps.iter().sum::<f64>();
     let has_table = row
         .iter()
         .any(|b| matches!(b.content, InlineFlowContent::Table { .. }));
-    let row_font_size = row
+    let spacing_font = |item: &InlineFlowBox| {
+        matches!(
+            item.content,
+            InlineFlowContent::Text { .. }
+                | InlineFlowContent::Picture {
+                    affect_line_spacing: true,
+                    ..
+                }
+        )
+        .then_some(item.height)
+    };
+    let hung_from = hung_from.unwrap_or(row.len()).min(row.len());
+    // 저장 줄 없는 개체 전용 문단의 마지막 표 줄은 문단 나눔 표시가
+    // 뒤 간격의 글자 크기를 정한다. 표 자체의 높이와 기준선은 그대로 쓴다.
+    let spacing_fallback = match ending {
+        RowEnding::ParagraphEnd {
+            mark_font_size: Some(size),
+            ..
+        } if has_table && size > 0.0 => size,
+        _ => plan.fallback_font_size,
+    };
+    let row_font_size = row[..hung_from]
         .iter()
-        .filter(|item| matches!(item.content, InlineFlowContent::Text { .. }))
-        .map(|item| item.height)
+        .filter_map(spacing_font)
         .reduce(f64::max)
-        .unwrap_or(plan.fallback_font_size);
+        .unwrap_or(spacing_fallback);
+    let row_font_size = row[hung_from..]
+        .iter()
+        .filter_map(spacing_font)
+        .fold(row_font_size, f64::max);
     let first_box = plan.boxes.len();
     let row_x = x;
-    for mut item in row.drain(..) {
+    for (index, mut item) in row.drain(..).enumerate() {
         item.x = x;
-        item.y = if matches!(item.content, InlineFlowContent::FloatingTable { .. }) {
+        item.y = if matches!(
+            item.content,
+            InlineFlowContent::FloatingTable { .. } | InlineFlowContent::FloatingShape { .. }
+        ) {
             y
         } else {
-            y + baseline - item.baseline
+            y + baseline - item.alignment_baseline()
         };
-        x += item.width;
-        plan.boxes.push(item);
+        let advance = item.width + gaps[index];
+        if matches!(item.content, InlineFlowContent::Text { .. }) {
+            item.width = advance;
+        }
+        x += advance;
+        storage.push(&mut plan.boxes, item)?;
     }
-    plan.rows.push(InlineFlowRow {
-        boxes: first_box..plan.boxes.len(),
-        x: row_x,
-        y,
-        width: row_metrics.width,
-        height,
-        baseline,
-    });
+    storage.push(
+        &mut plan.rows,
+        InlineFlowRow {
+            boxes: first_box..plan.boxes.len(),
+            x: row_x,
+            y,
+            width: row_metrics.width,
+            height,
+            baseline,
+        },
+    )?;
     let metrics = super::composer::frame_metrics_for_line(
         row_font_size,
         plan.fallback_font_size,
@@ -568,10 +1058,13 @@ fn finish_row(
         dpi,
     );
     let gap = hwpunit_to_px(metrics.line_spacing, dpi);
-    // 텍스트의 sub-100% 간격은 유지하되, 표의 물리 하단을 후속 줄이 침범하지 않는다.
-    plan.next_row_top = y + height + if has_table { gap.max(0.0) } else { gap };
+    // 표도 Percent의 부호 있는 간격을 소비한다. 표의 실제 점유 높이는
+    // rows에 보존하므로 다음 줄 원점을 물리 하단으로 clamp하지 않는다.
+    let signed_gap =
+        !has_table || style.line_spacing_type == crate::model::style::LineSpacingType::Percent;
+    plan.next_row_top = y + height + if signed_gap { gap } else { gap.max(0.0) };
     plan.end = plan.end.max(y + height);
-    Some(())
+    Ok(Some(()))
 }
 
 fn paragraph_row_horizontal(
@@ -587,27 +1080,36 @@ fn paragraph_row_horizontal(
     horizontal.start + indent..horizontal.end
 }
 
-fn row_geometry(
+fn row_geometry_with_storage<S: crate::storage::Storage>(
     metrics: RowMetrics,
     horizontal: &Range<f64>,
     top: f64,
     exclusions: &[FrameExclusion],
     style: &ResolvedParaStyle,
     dpi: f64,
-) -> Option<(f64, f64, bool)> {
+    storage: &S,
+) -> Result<Option<(f64, f64, bool, f64)>, S::Error> {
     let width = metrics.width;
     let height = metrics.baseline + metrics.descent;
     let base = px_to_hwpunit(horizontal.start, dpi)..px_to_hwpunit(horizontal.end, dpi);
-    let base_width = base.end.checked_sub(base.start).filter(|w| *w > 0)?;
-    let mut frame = LayoutFrame::new(base.clone(), px_to_hwpunit(top, dpi), exclusions.to_vec());
+    let Some(base_width) = base.end.checked_sub(base.start).filter(|w| *w > 0) else {
+        return Ok(None);
+    };
+    let mut frame = LayoutFrame::new(
+        base.clone(),
+        px_to_hwpunit(top, dpi),
+        storage.collect(exclusions.iter().cloned())?,
+    );
     frame.minimum_width = px_to_hwpunit(width, dpi).max(1).min(base_width);
-    let intervals = frame.carve(px_to_hwpunit(height, dpi).max(1));
+    let intervals = frame.try_carve(px_to_hwpunit(height, dpi).max(1), storage)?;
     let lane = if style.alignment == Alignment::Right {
-        intervals.last()?
+        intervals.last()
     } else {
-        intervals.first()?
-    }
-    .clone();
+        intervals.first()
+    };
+    let Some(lane) = lane.cloned() else {
+        return Ok(None);
+    };
     let left = hwpunit_to_px(lane.start, dpi);
     let spare = (hwpunit_to_px(lane.end - lane.start, dpi) - width).max(0.0);
     let x = left
@@ -618,12 +1120,23 @@ fn row_geometry(
         };
     let y = hwpunit_to_px(frame.top, dpi).max(top);
     let carved = y > top + 0.01 || lane.start > base.start || lane.end < base.end;
-    Some((x, y, carved))
+    Ok(Some((
+        x,
+        y,
+        carved,
+        hwpunit_to_px(lane.end - lane.start, dpi),
+    )))
 }
 
 /// 저장 행과 자체 inline 소유자가 없는 본문만 현재 물리 frame에서 재조판한다.
+///
+/// [#7548] 저장 LineSeg 가 없는 HWPX 문단은 로드 시 합성 줄(구현 태그)을 받는다.
+/// 합성 줄은 앞 개체의 배제 영역을 모르는 전폭 재조판 결과라 저장 증거가 아니다 —
+/// 저장 줄이 하나도 없으면 빈 줄 목록과 같이 이 frame 에서 다시 조판한다.
 pub(crate) fn supports_plain_text(para: &Paragraph) -> bool {
-    para.line_segs.is_empty() && !para.text.trim().is_empty() && para.controls.is_empty()
+    super::para_has_no_stored_line_segs(para)
+        && !para.text.trim().is_empty()
+        && para.controls.is_empty()
 }
 
 pub(crate) fn plan_plain_text(
@@ -632,12 +1145,110 @@ pub(crate) fn plan_plain_text(
     placement: &ObjectPlacementFrame<'_>,
     preceding: &[FrameExclusion],
 ) -> Option<InlineFlowPlan> {
-    use super::composer::{layout_paragraph_in_frame, ParagraphBox};
-    let style = styles.para_styles.get(para.para_shape_id as usize)?;
-    if !supports_plain_text(para) || style.head_type != crate::model::style::HeadType::None {
-        return None;
+    match plan_plain_text_with_storage(
+        para,
+        styles,
+        placement,
+        preceding,
+        &crate::storage::Unbounded,
+    ) {
+        Ok(value) => value,
+        Err(never) => match never {},
     }
-    let mut exclusions = preceding.to_vec();
+}
+
+pub(crate) fn plan_plain_text_with_storage<S: crate::storage::Storage>(
+    para: &Paragraph,
+    styles: &ResolvedStyleSet,
+    placement: &ObjectPlacementFrame<'_>,
+    preceding: &[FrameExclusion],
+    storage: &S,
+) -> Result<Option<InlineFlowPlan>, S::Error> {
+    if !supports_plain_text(para) && !supports_stored_plain_text(para) {
+        return Ok(None);
+    }
+    plan_text_rows_with_storage(para, styles, placement, preceding, storage)
+}
+
+/// [#8282] 저장 줄이 있는 개체 없는 본문. 저장 줄 없는 host 의 어울림 개체는 한/글이 배치한
+/// 적이 없어 이 저장 줄이 그 개체를 피했다는 증언이 될 수 없다. 호출자가 그런 개체와 실제로
+/// 겹칠 때만 현재 frame 에서 다시 짠다.
+pub(crate) fn supports_stored_plain_text(para: &Paragraph) -> bool {
+    !super::para_has_no_stored_line_segs(para)
+        && !para.text.trim().is_empty()
+        && para.controls.is_empty()
+}
+
+/// [#8282] 저장 줄 없는 문단의 자기 어울림 그림·도형도 그 문단 줄의 배제 영역이다.
+/// 한/글은 개체 앵커가 문단 끝에 있어도 앞 줄부터 개체 옆으로 흘린다(같은 입력의
+/// 2020 Print PDF). 개체 상자는 기존 개체 소유자가 배치하고, 이 frame 은 글자와 글자처럼
+/// 그림의 줄만 짠다. 어울림 개체가 없거나 frame 이 받지 않는 문단은 사양한다.
+pub(crate) fn supports_square_float_host(para: &Paragraph) -> bool {
+    super::para_has_no_stored_line_segs(para)
+        && !para.text.trim().is_empty()
+        && para
+            .controls
+            .iter()
+            .any(super::composer::control_is_square_float_object)
+        && para.controls.iter().all(|control| match control {
+            Control::Picture(picture) => picture.caption.is_none(),
+            Control::Shape(shape) => {
+                super::composer::control_is_square_float_object(control)
+                    && super::composer::shape_caption_for_layout(shape).is_none()
+            }
+            Control::Equation(equation) => {
+                !equation.common.treat_as_char
+                    && equation.common.text_wrap == crate::model::shape::TextWrap::Square
+            }
+            Control::SectionDef(_)
+            | Control::ColumnDef(_)
+            | Control::PageNumberPos(_)
+            | Control::PageNumCtrl(_) => true,
+            _ => false,
+        })
+        && super::composer::supports_picture_band_frame_controls(para)
+}
+
+pub(crate) fn plan_square_float_host_with_storage<S: crate::storage::Storage>(
+    para: &Paragraph,
+    styles: &ResolvedStyleSet,
+    placement: &ObjectPlacementFrame<'_>,
+    preceding: &[FrameExclusion],
+    storage: &S,
+) -> Result<Option<InlineFlowPlan>, S::Error> {
+    if !supports_square_float_host(para) {
+        return Ok(None);
+    }
+    let mut exclusions = storage.collect(preceding.iter().cloned())?;
+    for (index, control) in para.controls.iter().enumerate() {
+        let own = match control {
+            Control::Picture(picture) => placement.picture_exclusion(picture, para, index, styles),
+            Control::Shape(shape) => placement.shape_exclusion(shape),
+            _ => None,
+        };
+        if let Some(own) = own {
+            storage.push(&mut exclusions, own)?;
+        }
+    }
+    plan_text_rows_with_storage(para, styles, placement, &exclusions, storage)
+}
+
+/// 앞 개체와 자기 개체의 배제 영역을 받은 현재 물리 frame 에서 본문 줄을 한 번 짠다.
+fn plan_text_rows_with_storage<S: crate::storage::Storage>(
+    para: &Paragraph,
+    styles: &ResolvedStyleSet,
+    placement: &ObjectPlacementFrame<'_>,
+    preceding: &[FrameExclusion],
+    storage: &S,
+) -> Result<Option<InlineFlowPlan>, S::Error> {
+    use super::composer::{layout_paragraph_in_frame_with_storage, ParagraphBox};
+    let Some(style) = styles.para_styles.get(para.para_shape_id as usize) else {
+        return Ok(None);
+    };
+    if style.head_type != crate::model::style::HeadType::None {
+        return Ok(None);
+    }
+    let mut exclusions = storage.collect(preceding.iter().cloned())?;
     let text_top = placement.paragraph_y + style.spacing_before;
     let dx = px_to_hwpunit(placement.column.x, placement.dpi);
     let dy = px_to_hwpunit(text_top, placement.dpi);
@@ -648,13 +1259,26 @@ pub(crate) fn plan_plain_text(
     let paragraph_box =
         ParagraphBox::body_for_style(placement.column.width, Some(style), placement.dpi);
     if !paragraph_box.is_usable() {
-        return None;
+        return Ok(None);
     }
     let mut frame = paragraph_box.frame_with(0, exclusions);
-    let rows = layout_paragraph_in_frame(para, &mut frame, styles, placement.dpi)?;
+    let Some(rows) =
+        layout_paragraph_in_frame_with_storage(para, &mut frame, styles, placement.dpi, storage)?
+    else {
+        return Ok(None);
+    };
     // 배제 없는 frame과 행이 같으면 기존 owner를 유지한다.
     let mut clear_frame = paragraph_box.frame(0);
-    let clear_rows = layout_paragraph_in_frame(para, &mut clear_frame, styles, placement.dpi)?;
+    let Some(clear_rows) = layout_paragraph_in_frame_with_storage(
+        para,
+        &mut clear_frame,
+        styles,
+        placement.dpi,
+        storage,
+    )?
+    else {
+        return Ok(None);
+    };
     let same_rows = rows.len() == clear_rows.len()
         && rows.iter().zip(&clear_rows).all(|(a, b)| {
             a.text_start == b.text_start
@@ -663,7 +1287,9 @@ pub(crate) fn plan_plain_text(
                 && a.segment_width == b.segment_width
         });
     let end = text_top + hwpunit_to_px(frame.top, placement.dpi) + style.spacing_after;
-    Some(InlineFlowPlan {
+    Ok(Some(InlineFlowPlan {
+        stored_empty_host: false,
+        stored_float_host: false,
         start: placement.paragraph_y,
         end,
         boxes: Vec::new(),
@@ -676,10 +1302,11 @@ pub(crate) fn plan_plain_text(
         text_spacing_before: None,
         square_host_placement: None,
         square_host_exclusion: None,
-    })
+        floating_shapes: Vec::new(),
+    }))
 }
 
-/// Resolve the text beside a single Square table once, before fit and paint.
+/// 실제 단일 어울림 표의 배제 영역으로 호스트 줄을 fit·paint 전에 한 번 확정한다.
 /// Inline controls and other object owners keep their existing transaction.
 pub(crate) fn plan_square_table_host(
     para: &Paragraph,
@@ -692,13 +1319,49 @@ pub(crate) fn plan_square_table_host(
     use super::float_placement::{signed_hwpunit, ParagraphFloatFlow, ParagraphFloatPlacement};
     use super::layout_frame::FrameExclusionPolicy;
     use crate::model::shape::{HorzAlign, HorzRelTo, TextFlow, VertAlign, VertRelTo};
-    if !super::is_no_lineseg_visible_text_host(para) {
+    // 저장 줄 없는 host 중 그릴 글자가 없는(빈·공백) host. 한/글은 빈 host 도 글자 host 와
+    // 같이 어울림 표 옆 띠에 줄 하나를 두고 그 줄만큼만 흐름을 전진한다. 어울림 상자는 뒤
+    // 문단이 피하는 배제 영역으로 남는다.
+    let invisible_unstored = super::para_has_no_stored_line_segs(para)
+        && !para
+            .text
+            .chars()
+            .any(|ch| ch > '\u{001F}' && ch != '\u{FFFC}' && !ch.is_whitespace());
+    let uncached = super::is_no_lineseg_visible_text_host(para) || invisible_unstored;
+    if !uncached
+        && (!para
+            .text
+            .chars()
+            .any(|ch| ch > '\u{001F}' && ch != '\u{FFFC}' && !ch.is_whitespace())
+            || styles.hwp3_variant
+            || super::composer::stored_rows_cross_physical_frame(para))
+    {
+        // 하나의 배제 프레임은 다른 쪽/단에 속한 저장 줄을 재구성하지 않는다.
         return None;
     }
     let control = para.controls.iter().position(|c| {
         matches!(c, Control::Table(t)
         if !t.common.treat_as_char && t.common.text_wrap == crate::model::shape::TextWrap::Square)
     })?;
+    // 저장 줄 없는 host 의 글앞·글뒤 그리기 개체와 쪽·종이 기준 어울림 개체는 제 위치를 따로
+    // 갖는 소유자라, 함께 있어도 같은 어울림 표 host 로 본다(웹기안기: 결재 표 칸 위에 놓인 종이
+    // 기준 어울림 도장 그림이 있어도 host 글줄은 표 옆에 남는다). 쪽·종이 기준 개체의 배제
+    // 영역은 이 문단 글줄 계산에 넣지 않는다.
+    let unstored_host_companion = |c: &Control| {
+        use crate::model::shape::{TextWrap, VertRelTo};
+        let common = match c {
+            Control::Picture(p) => &p.common,
+            Control::Shape(s) => s.common(),
+            _ => return false,
+        };
+        uncached
+            && !common.treat_as_char
+            && (matches!(
+                common.text_wrap,
+                TextWrap::InFrontOfText | TextWrap::BehindText
+            ) || (matches!(common.text_wrap, TextWrap::Square)
+                && matches!(common.vert_rel_to, VertRelTo::Page | VertRelTo::Paper)))
+    };
     if para.controls.iter().enumerate().any(|(i, c)| {
         i != control
             && !super::composer::control_is_width_neutral_marker(c)
@@ -706,6 +1369,7 @@ pub(crate) fn plan_square_table_host(
                     && matches!(p.common.text_wrap,
                         crate::model::shape::TextWrap::InFrontOfText
                             | crate::model::shape::TextWrap::BehindText))
+            && !unstored_host_companion(c)
     }) {
         return None;
     }
@@ -721,6 +1385,21 @@ pub(crate) fn plan_square_table_host(
     let Control::Table(table) = &para.controls[control] else {
         return None;
     };
+    // 옆 글자 띠가 없는(단 폭을 채운) 빈 host 표는 줄이 표 아래로 가는 기존 소유자에 남긴다.
+    if invisible_unstored
+        && !super::is_no_lineseg_visible_text_host(para)
+        && super::unstored_empty_square_table_host_geometry_px(
+            para,
+            table,
+            column_width,
+            styles,
+            Some(style),
+            dpi,
+        )
+        .is_some()
+    {
+        return None;
+    }
     let measured = tables
         .iter()
         .find(|m| m.para_index == para_index && m.control_index == control)?;
@@ -757,52 +1436,129 @@ pub(crate) fn plan_square_table_host(
         HorzAlign::Center => ref_left + (ref_width - object_width) / 2.0 + offset,
         HorzAlign::Right | HorzAlign::Outside => ref_left + ref_width - object_width - offset,
     };
-    let outer_top = hwpunit_to_px(signed_hwpunit(c.vertical_offset), dpi);
-    let table_top = outer_top + hwpunit_to_px(i32::from(table.outer_margin_top), dpi);
-    let occupied_bottom = table_top
-        + measured.total_height
-        + hwpunit_to_px(i32::from(table.outer_margin_bottom), dpi);
-    let placement = ParagraphFloatPlacement {
-        flow: ParagraphFloatFlow::Exclusion,
-        anchor_y: 0.0,
-        stored_host_origin: None,
-        stored_successor_line_origin: None,
-        table_left: Some(outer_left + ml),
-        table_top,
-        occupied_bottom,
-    };
+    // 빈·공백 host 는 표 옆 띠가 한/글 최소 줄 폭(1440HU = 0.2인치) 이상일 때만 옆 줄로 둔다
+    // (웹기안기: 띠 1430HU 는 뒤 문단이 표 아래, 1450HU 는 표 옆). 띠가 없는 단 폭 표는 구역·단
+    // 정의 같은 조판 부호가 함께 있어도 줄이 표 아래로 가는 기존 소유자에 남긴다.
+    if invisible_unstored && !super::is_no_lineseg_visible_text_host(para) {
+        let min_band = hwpunit_to_px(1440, dpi);
+        let left_band = outer_left.max(0.0);
+        let right_band = column_width - (outer_left + object_width);
+        if left_band < min_band && right_band < min_band {
+            return None;
+        }
+    }
+    let box_ = super::composer::ParagraphBox::body_for_style(column_width, Some(style), dpi);
+    let stored_rows = stored_square_rows::source(para, control, table, measured, &box_, dpi);
     let spacing_before =
         if para.line_segs.is_empty() && std::env::var("RHWP_EXP_BODY_FRESH").is_err() {
             0.0
         } else {
             style.spacing_before
         };
-    let exclusion = FrameExclusion {
-        horizontal: px_to_hwpunit(outer_left, dpi)..px_to_hwpunit(outer_left + object_width, dpi),
-        vertical: px_to_hwpunit(outer_top, dpi)..px_to_hwpunit(occupied_bottom, dpi),
-        policy: match c.text_flow {
-            TextFlow::BothSides => FrameExclusionPolicy::BothSides,
-            TextFlow::LargestOnly => FrameExclusionPolicy::LargestSide,
-            TextFlow::LeftOnly => FrameExclusionPolicy::LeftSide,
-            TextFlow::RightOnly => FrameExclusionPolicy::RightSide,
-        },
+    let geometry = |anchor_offset_hwp| {
+        let outer_top = hwpunit_to_px(
+            signed_hwpunit(c.vertical_offset).saturating_add(anchor_offset_hwp),
+            dpi,
+        );
+        let table_top = outer_top + hwpunit_to_px(i32::from(table.outer_margin_top), dpi);
+        let occupied_bottom = table_top
+            + measured.total_height
+            + hwpunit_to_px(i32::from(table.outer_margin_bottom), dpi);
+        let placement = ParagraphFloatPlacement {
+            flow: ParagraphFloatFlow::Exclusion,
+            anchor_y: 0.0,
+            stored_host_origin: None,
+            stored_successor_line_origin: None,
+            table_left: Some(outer_left + ml),
+            table_top,
+            occupied_bottom,
+        };
+        let exclusion = FrameExclusion {
+            horizontal: px_to_hwpunit(outer_left, dpi)
+                ..px_to_hwpunit(outer_left + object_width, dpi),
+            vertical: px_to_hwpunit(outer_top, dpi)..px_to_hwpunit(occupied_bottom, dpi),
+            policy: match c.text_flow {
+                TextFlow::BothSides => FrameExclusionPolicy::BothSides,
+                TextFlow::LargestOnly => FrameExclusionPolicy::LargestSide,
+                TextFlow::LeftOnly => FrameExclusionPolicy::LeftSide,
+                TextFlow::RightOnly => FrameExclusionPolicy::RightSide,
+            },
+        };
+        let mut text_exclusion = exclusion.clone();
+        let spacing_hu = px_to_hwpunit(spacing_before, dpi);
+        text_exclusion.vertical.start -= spacing_hu;
+        text_exclusion.vertical.end -= spacing_hu;
+        (
+            placement,
+            exclusion,
+            box_.frame_with(0, vec![text_exclusion]),
+        )
     };
-    let box_ = super::composer::ParagraphBox::body_for_style(column_width, Some(style), dpi);
-    let mut text_exclusion = exclusion.clone();
-    let spacing_hu = px_to_hwpunit(spacing_before, dpi);
-    text_exclusion.vertical.start -= spacing_hu;
-    text_exclusion.vertical.end -= spacing_hu;
-    let mut frame = box_.frame_with(0, vec![text_exclusion]);
-    let rows = super::composer::layout_paragraph_in_frame(&text, &mut frame, styles, dpi)?;
+    let (mut placement, mut exclusion, mut frame) = geometry(
+        stored_rows
+            .as_ref()
+            .map_or(0, |source| source.anchor_offset_hwp),
+    );
+    let projected = stored_rows
+        .as_ref()
+        .and_then(|source| stored_square_rows::project(para, source, &mut frame));
+    let uses_stored_rows = projected.is_some();
+    let rows = if let Some(rows) = projected {
+        rows
+    } else {
+        (placement, exclusion, frame) = geometry(0);
+        super::composer::layout_paragraph_in_frame(&text, &mut frame, styles, dpi)?
+    };
+    if !uses_stored_rows
+        && !uncached
+        && rows.len() == para.line_segs.len()
+        && rows
+            .iter()
+            .zip(&para.line_segs)
+            .enumerate()
+            .all(|(index, (row, source))| {
+                row.text_start == para.line_seg_text_start(index)
+                    && row.column_start == source.column_start
+                    && row.segment_width == source.segment_width
+            })
+    {
+        // 같은 물리 상자에서도 문자 경계가 바뀌면 현재 계획을 fit과 배치에 전달한다.
+        // 원문 문자 소속까지 같은 저장 줄만 기존 소유자에게 남긴다.
+        return None;
+    }
+    // 글자 없는 host 의 줄 하나는 개체 조판 부호의 글자 모양까지 든 가장 큰 글자로 높이를
+    // 정한다(웹기안기: 어울림 표 run 16pt + 문단 끝 10pt 인 빈 host 뒤 문단이 16pt 줄 뒤에서
+    // 시작한다). 그려지는 글자가 없으므로 줄 높이·간격만 바꾼다.
+    let mut rows = rows;
+    let mut flow_top_hu = frame.top;
+    if invisible_unstored && rows.len() == 1 {
+        if let Some((height, spacing, _)) =
+            super::unstored_overlay_table_host_line_metrics(para, styles, Some(style))
+        {
+            let row = &mut rows[0];
+            let height_hu = px_to_hwpunit(height, dpi);
+            if height_hu > row.line_height {
+                row.baseline_distance += height_hu - row.line_height;
+                row.text_height = row.text_height.max(height_hu);
+                row.line_height = height_hu;
+                row.line_spacing = px_to_hwpunit(spacing, dpi);
+                flow_top_hu =
+                    flow_top_hu.max(row.vertical_pos + row.line_height + row.line_spacing);
+            }
+        }
+    }
     // Following paragraphs can use the free side of the same object. The
     // object remains an exclusion and fit budget; it is not a text advance.
-    let end = spacing_before + hwpunit_to_px(frame.top, dpi) + style.spacing_after;
+    let end = spacing_before + hwpunit_to_px(flow_top_hu, dpi) + style.spacing_after;
     Some(InlineFlowPlan {
+        stored_empty_host: false,
+        stored_float_host: false,
         text_rows: Some(rows),
         square_host_control: Some(control),
         text_spacing_before: Some(spacing_before),
         square_host_placement: Some(placement),
         square_host_exclusion: Some(exclusion),
+        floating_shapes: Vec::new(),
         start: 0.0,
         end,
         boxes: Vec::new(),
@@ -811,76 +1567,4 @@ pub(crate) fn plan_square_table_host(
         next_row_top: end,
         fallback_font_size: 12.0,
     })
-}
-
-/// Reflowed TAC rows also own the text preceding, separating and following
-/// their objects. Stored rows and controls with other owners retain that path.
-pub(crate) fn supports_table_text_rows(para: &Paragraph) -> bool {
-    // Keep a standalone multi-row RowBreak table with its fragment/host owner,
-    // including inputs without a LineSeg. A one-row table has no inter-row
-    // cut: reuse its existing owner only when composition already supplies
-    // the current object row, otherwise build the physical row here.
-    let flow_objects = para
-        .controls
-        .iter()
-        .filter(|control| matches!(control, Control::Table(_)))
-        .count();
-    let has_text = super::composer::expand_pua_display_text(&para.text)
-        .chars()
-        .any(|ch| ch > '\u{001F}' && ch != '\u{FFFC}' && !ch.is_whitespace());
-    let has_standalone_fragment_owner = flow_objects == 1
-        && !has_text
-        && para.controls.iter().any(|control| {
-            matches!(control, Control::Table(table)
-                if table.common.treat_as_char
-                && table.row_count > 1
-                && table.page_break == crate::model::table::TablePageBreak::RowBreak)
-        });
-    let has_composed_object_row = flow_objects == 1
-        && !has_text
-        && para.line_segs.len() == 1
-        && para.line_segs[0].tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY
-            != 0
-        && para.controls.iter().enumerate().any(|(control, _)| {
-            super::composer::owned_rowbreak_tac_height(para, control).is_some()
-        });
-    super::para_has_no_stored_line_segs(para)
-        && !has_standalone_fragment_owner
-        && !has_composed_object_row
-        && !para.text.contains('\t')
-        && para
-            .controls
-            .iter()
-            .any(|c| matches!(c, Control::Table(t) if t.common.treat_as_char))
-        && para.controls.iter().all(|c| match c {
-            Control::Table(t) => {
-                // Captions and cell notes have their own placement/reservation owner.
-                t.caption.is_none()
-                    && !t.cells.iter().any(|cell| {
-                        cell.paragraphs.iter().any(|p| {
-                            p.controls
-                                .iter()
-                                .any(|c| matches!(c, Control::Footnote(_) | Control::Table(_)))
-                        })
-                    })
-                    && (t.common.treat_as_char
-                        || (matches!(
-                            t.common.text_wrap,
-                            crate::model::shape::TextWrap::InFrontOfText
-                                | crate::model::shape::TextWrap::BehindText
-                        ) && matches!(
-                            t.common.vert_rel_to,
-                            crate::model::shape::VertRelTo::Para
-                        ) && matches!(
-                            t.common.vert_align,
-                            crate::model::shape::VertAlign::Top
-                                | crate::model::shape::VertAlign::Inside
-                        ) && matches!(
-                            t.common.horz_rel_to,
-                            crate::model::shape::HorzRelTo::Column
-                                | crate::model::shape::HorzRelTo::Para
-                        )))
-            }
-            c => super::composer::control_is_width_neutral_marker(c),
-        })
 }

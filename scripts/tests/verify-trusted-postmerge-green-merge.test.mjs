@@ -35,7 +35,7 @@ async function preflight(name, options = {}) {
     created_at: "2026-09-10T10:00:00Z", run_started_at: "2026-09-10T10:00:00Z",
     status: "completed", conclusion: "success" }];
   const names = name === "ci.yml" ? ["Build & Test"]
-    : name === "codeql.yml" ? ["Analyze (javascript-typescript)", "Analyze (python)", "Analyze (rust)"]
+    : name === "codeql.yml" ? ["Analyze (javascript-typescript)", "Analyze (python)", "Analyze (rust)", "Analyze (actions)"]
     : name === "render-diff.yml" ? ["Canvas visual diff"] : [];
   const jobs = names.map((name, index) => ({ id: index + 100, name, status: "completed", conclusion: "success",
     started_at: "2026-09-10T10:01:00Z",
@@ -44,14 +44,21 @@ async function preflight(name, options = {}) {
     started_at: "2026-09-10T10:01:00Z", status: "completed", conclusion: "success" }];
   const files = [source, docs];
   options.mutate?.({ commits, runs, jobs, checks, files, pr });
+  // 완전한 목록을 반환하는 API 표본이므로 정책 변경 반례에도 실제 변경 수를 제공한다.
+  pr.changed_files = files.length;
   const outputs = {};
   const requested = [];
   const github = { rest: {
     pulls: { listFiles: "files", listCommits: "commits" },
     actions: { listWorkflowRuns: "runs", listJobsForWorkflowRun: "jobs" },
     checks: { listForRef: "checks" },
-    repos: { getCommit: async ({ ref }) => ({ data: commits.find(commit => commit.sha === ref) }) },
-  }, paginate: async (method, args) => {
+    repos: { getCommit: "commitDetail" },
+  }, paginate: async (method, args, mapPage) => {
+    if (method === "commitDetail") {
+      assert.equal(args.per_page, 100);
+      const detail = commits.find(commit => commit.sha === args.ref);
+      return mapPage({ data: detail });
+    }
     if (method === "files") return files;
     if (method === "commits") return commits;
     if (method === "runs") { requested.push(args.head_sha || "all"); return runs.filter(run => !args.head_sha || args.head_sha === run.head_sha); }
@@ -109,7 +116,7 @@ test("Render Diff merge candidate must match current base, not a prior base", as
 
 for (const [name, required] of Object.entries({
   "ci.yml": ["CI preflight", "Build & Test", "Lint (fmt, clippy, WASM check)"],
-  "codeql.yml": ["CodeQL preflight", "Analyze (javascript-typescript)", "Analyze (python)", "Analyze (rust)"],
+  "codeql.yml": ["CodeQL preflight", "Analyze (javascript-typescript)", "Analyze (python)", "Analyze (rust)", "Analyze (actions)"],
   "adapter-diff.yml": ["adapter inter-diff preflight", "adapter inter-diff"],
   "proptest-roundtrip.yml": ["Proptest preflight", "prop roundtrip"],
 })) {
@@ -127,4 +134,16 @@ for (const [name, required] of Object.entries({
 test("a source rename into mydocs is not review-only evidence", () => {
   assert.equal(classifyReviewOnlyCommit({ sha: head, parents: [{ sha: bridge }],
     files: [{ filename: "mydocs/a.md", previous_filename: "src/lib.rs", status: "renamed" }] }).kind, "code");
+});
+
+
+test('CodeQL full-lane reuse rejects legacy coverage and failed or skipped Actions', () => {
+  const legacy = ['CodeQL preflight', 'Analyze (javascript-typescript)', 'Analyze (python)', 'Analyze (rust)']
+    .map(name => ({ name, status: 'completed', conclusion: 'success' }));
+  assert.equal(fullLaneWorkflowJobsAreGreen('codeql.yml', legacy), false);
+  for (const conclusion of ['skipped', 'failure', 'neutral']) {
+    assert.equal(fullLaneWorkflowJobsAreGreen('codeql.yml', [...legacy,
+      { name: 'Analyze (actions)', status: 'completed', conclusion },
+    ]), false);
+  }
 });
