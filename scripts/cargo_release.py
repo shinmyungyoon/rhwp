@@ -51,13 +51,14 @@ def packages(repo):
         ("crates/rhwp-contracts", ("LICENSE",)),
         ("crates/rhwp-ooxml-chart", ("LICENSE",)),
         ("crates/rhwp-password-crypto", ("LICENSE", "NOTICE")),
-        ("vendor/svg2pdf", ("LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "RHWP_PATCHES.md")),
         (".", ("LICENSE", "THIRD_PARTY_LICENSES.md")),
     ]
     result = []
     for location, notices in locations:
         directory = repo / location
         data = read_toml(directory / "Cargo.toml")["package"]
+        if data["name"] != "rp-" + ("rhwp" if location == "." else directory.name):
+            raise ReleaseError(f"Unexpected release package in {location}")
         if data.get("publish") != ["crates-io"]:
             raise ReleaseError(f"{location}: publication must be limited to crates-io")
         result.append(Package(directory, data["name"], data["version"], notices))
@@ -185,8 +186,10 @@ def unpack_archive(archive, destination, package, expected=None):
             if "THIRD_PARTY_LICENSES.md" in package.notices:
                 if relative == "saved/blank2010.hwp":
                     continue
-                if relative.startswith("mydocs/") and (
-                    "/" + relative in read_toml(package.manifest)["package"]["include"]
+                if relative.startswith(("mydocs/", "assets/", "data/", "packaging/")) and any(
+                    PurePosixPath(relative).match(pattern.lstrip("/"))
+                    or (pattern.endswith("/**") and relative.startswith(pattern[1:-2]))
+                    for pattern in read_toml(package.manifest)["package"]["include"]
                 ):
                     continue
             raise ReleaseError(f"Archive includes an unexpected file: {relative}")
@@ -265,10 +268,10 @@ def verify_metadata(metadata, repo, root, pdf):
     for package in metadata["packages"]:
         if Path(package["manifest_path"]).resolve().is_relative_to(repo.resolve()):
             raise ReleaseError("Consumer resolves a repository source path")
-    if "svg2pdf" in by_name or pdf.name not in by_name:
+    if "svg2pdf" in by_name or pdf not in by_name:
         raise ReleaseError("Consumer does not resolve the renamed PDF package")
     root_id = by_name[root.name]["id"]
-    pdf_id = by_name[pdf.name]["id"]
+    pdf_id = by_name[pdf]["id"]
     node = next(n for n in metadata["resolve"]["nodes"] if n["id"] == root_id)
     if not any(d["name"] == "svg2pdf" and d["pkg"] == pdf_id for d in node["deps"]):
         raise ReleaseError("Root PDF dependency does not use the patched package")
@@ -317,7 +320,8 @@ class Release:
         return saved, extracted
 
     def consumer(self, root_path, phase, env):
-        root, pdf = self.packages[-1], self.packages[-2]
+        root = self.packages[-1]
+        pdf = read_toml(root.manifest)["target"]['cfg(not(target_arch = "wasm32"))']["dependencies"]["svg2pdf"]
         consumer = self.output / f"consumer-{phase}"
         (consumer / "src").mkdir(parents=True)
         manifest = (
@@ -341,7 +345,7 @@ class Release:
             "metadata", "--format-version", "1", "--filter-platform", host,
             cwd=consumer, env=env, capture=True,
         ))
-        usvg_version = verify_metadata(metadata, self.repo, root, pdf)
+        usvg_version = verify_metadata(metadata, self.repo, root, pdf["package"])
         if phase == "registry" and any(
             Path(package["manifest_path"]).resolve().is_relative_to(self.output / "registry")
             for package in metadata["packages"]
@@ -372,8 +376,22 @@ class Release:
         for package in self.packages[:-1]:
             archive, _ = self.archive(package)
             leaves.append((package, archive))
+        # Cargo vendor skips path dependencies. Fetch the released codecs and
+        # SVG backend by their exact versions for the offline archive build.
+        upstream = self.output / "upstream"
+        upstream.mkdir()
+        (upstream / "lib.rs").touch()
+        deps = [dep for dep in dependency_tables(read_toml(self.repo / "Cargo.toml"))
+                if isinstance(dep, dict) and dep.get("path", "").startswith("vendor/")]
+        manifest = ('[package]\nname="archive-inputs"\nversion="0.0.0"\nedition="2021"\n'
+                    '[workspace]\n[lib]\npath="lib.rs"\n[dependencies]\n')
+        for dep in deps:
+            name = dep.get("package", Path(dep["path"]).name)
+            manifest += f'{name} = "{dep["version"]}"\n'
+        (upstream / "Cargo.toml").write_text(manifest, encoding="utf-8")
+        self.cargo("generate-lockfile", cwd=upstream)
         configuration = self.cargo(
-            "vendor", "--manifest-path", self.repo / "Cargo.toml",
+            "vendor", "--sync", upstream / "Cargo.toml", "--manifest-path", self.repo / "Cargo.toml",
             "--locked", "--versioned-dirs", self.output / "registry", capture=True,
         )
         (self.home / "config.toml").write_text(configuration, encoding="utf-8")

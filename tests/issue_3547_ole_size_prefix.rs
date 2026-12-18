@@ -17,7 +17,7 @@ fn internal_ole_entries(zip_bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(zip_bytes)).expect("ZIP 열기 실패");
     let names: Vec<String> = zip
         .file_names()
-        .map(|name| name.expect("valid ZIP entry name").into_owned())
+        .map(|name| name.expect("ZIP 엔트리 이름").into_owned())
         .collect();
     let mut entries = Vec::new();
     for name in names {

@@ -89,6 +89,23 @@ class AdapterDiffWorkflowTests(unittest.TestCase):
         self.assertIn("timeout-minutes: 25", worker)
         self.assertIn("tools/adapter_diff/harness.py --ci --strict", worker)
 
+    def test_preflight_checkout_budget_leaves_time_for_fail_closed_finalization(self) -> None:
+        """전체 이력 checkout이 늦어도 판정과 본 검증을 작업 제한으로 취소하지 않는다."""
+        preflight = self.wf.split("  adapter-impact:\n", maxsplit=1)[1].split(
+            "\n  adapter-diff:\n", maxsplit=1
+        )[0]
+        header = preflight.split("    outputs:", maxsplit=1)[0]
+        checkout = preflight.split(
+            "      - name: Check out current-base merge tree inputs\n", maxsplit=1
+        )[1].split("      - name: Verify current-base merge tree\n", maxsplit=1)[0]
+        self.assertIn("    timeout-minutes: 10\n", header)
+        self.assertIn("        timeout-minutes: 8\n", checkout)
+        self.assertIn("        continue-on-error: true\n", checkout)
+        finalize = preflight.split("      - name: Finalize adapter impact\n", maxsplit=1)[1]
+        self.assertIn("if: ${{ always() }}", finalize)
+        self.assertIn("adapter_required='true'", finalize)
+        self.assertIn("current-base-merge-input-unavailable", preflight)
+
     def test_uses_debug_cargo_test_not_release_archive(self) -> None:
         self.assertIn("run-adapter-diff.mjs --cargo-test", self.wf)
         self.assertNotIn("--release", self.wf)
@@ -101,13 +118,16 @@ class AdapterDiffWorkflowTests(unittest.TestCase):
         run_at = self.wf.index("run-adapter-diff.mjs --cargo-test")
         self.assertLess(prepare_at, run_at, "prepare 가 실행보다 먼저여야 한다")
 
-    def test_keeps_nextest_archives_separate_from_adapter_diff(self) -> None:
+    def test_keeps_nextest_workers_at_five_balanced_archives(self) -> None:
+        """A/B/C/D/E archive의 worker 다섯 개 합 = runnable. 각 archive는 한 worker가 소비한다."""
         self.assertNotRegex(self.ci, r"(?m)^  adapter-diff:")
         self.assertNotIn("adapter_diff", RUN_ARCHIVE.read_text(encoding="utf-8"))
-        self.assertEqual(1, self.ci.count('partition: "hash:1/2"'))
-        self.assertEqual(1, self.ci.count('partition: "hash:2/2"'))
-        self.assertEqual(3, self.ci.count('partition: "hash:1/1"'))
-        for count_label in ("a-1", "b-1", "c-1", "d-1", "d-2"):
+        self.assertNotIn('partition: "hash:1/2"', self.ci)
+        self.assertNotIn('partition: "hash:2/2"', self.ci)
+        self.assertEqual(4, self.ci.count('partition: "hash:1/1"'))
+        builder = RUN_ARCHIVE.with_name("build-nextest-archives.yml").read_text()
+        self.assertIn("--filterset 'all()' --partition 'hash:1/1'", builder)
+        for count_label in ("a-1", "b-1", "c-1", "d-1", "e-1"):
             with self.subTest(count_label=count_label):
                 self.assertIn(f"shard-count-{count_label}", self.ci)
 

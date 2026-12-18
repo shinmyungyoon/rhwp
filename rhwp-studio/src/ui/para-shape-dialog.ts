@@ -33,6 +33,9 @@ import {
   type TabState, type TabSettingsResult, type BorderTabResult,
 } from './para-shape-tab-builders';
 import { enableDialogDrag } from './dialog-drag';
+import { populateFillSelection, updateFillControls } from './fill-selection';
+import { paragraphLengthFromPt } from '@/core/paragraph-spacing';
+import { tabUnitsToPt } from '@/core/tab-units';
 
 import { t as i18nText } from '../i18n/index.ts';
 /** 정렬 아이콘 (SVG 아이콘 — 서식바와 동일) */
@@ -64,12 +67,11 @@ function pxToPt(px: number): number {
   return px * 72 / 96;
 }
 
-/** pt → raw HWPUNIT (2x 저장값) — 여백/들여쓰기 적용용 */
-function ptToRaw2x(pt: number): number {
-  return Math.round(pt * HWPUNIT_PER_PT * 2);
+function lengthInputValue(px: number): string {
+  return pxToPt(px).toFixed(2).replace(/0$/, '');
 }
 
-/** pt → raw HWPUNIT (1x) — spacing/lineSpacing 적용용 */
+/** pt → raw HWPUNIT (1x) — 줄 간격 적용용 */
 function ptToRaw(pt: number): number {
   return Math.round(pt * HWPUNIT_PER_PT);
 }
@@ -79,14 +81,15 @@ function clampLineSpacing(value: number): number {
   return Math.max(0, Math.min(9999, value));
 }
 
-/** px → raw HWPUNIT (2x) — 비교용 */
-function pxToRaw2x(px: number): number {
-  return Math.round(px * 150);  // px * 72/96 * 100 * 2
-}
-
 /** px → raw HWPUNIT (1x) — 비교용 */
 function pxToRaw(px: number): number {
   return Math.round(px * 75);   // px * 72/96 * 100
+}
+
+// 구 엔진의 반올림된 px만으로는 원본의 CHAR 단위 비트를 복원할 수 없다.
+function spacingInputValue(resolvedPx?: number, legacyPx?: number): string {
+  if (resolvedPx !== undefined) return pxToPt(resolvedPx).toFixed(1);
+  return legacyPx ? '' : '0.0';
 }
 
 export class ParaShapeDialog {
@@ -104,6 +107,7 @@ export class ParaShapeDialog {
   private marginRightInput!: HTMLInputElement;
   private firstLineRadios!: HTMLInputElement[];   // 보통/들여쓰기/내어쓰기
   private indentInput!: HTMLInputElement;
+  private editedLengths = new Set<HTMLInputElement>();
   private lineSpacingTypeSelect!: HTMLSelectElement;
   private lineSpacingInput!: HTMLInputElement;
   private lineSpacingUnitLabel!: HTMLSpanElement;
@@ -371,6 +375,11 @@ export class ParaShapeDialog {
     hangRow.appendChild(hangLabel);
     firstLineFs.appendChild(hangRow);
 
+    // 같은 표시값을 다시 입력하면 CHAR 길이도 명시적인 pt 입력으로 바꾼다.
+    for (const input of [this.marginLeftInput, this.marginRightInput, this.indentInput]) {
+      input.addEventListener('input', () => this.editedLengths.add(input));
+    }
+
     // 라디오 변경 시 indentInput 활성/비활성
     this.firstLineRadios.forEach(r => {
       r.addEventListener('change', () => {
@@ -627,18 +636,19 @@ export class ParaShapeDialog {
     if (this.alignBtns[align]) this.alignBtns[align].classList.add('active');
 
     // 여백 (px → pt)
-    this.marginLeftInput.value = pxToPt(p.marginLeft ?? 0).toFixed(1);
-    this.marginRightInput.value = pxToPt(p.marginRight ?? 0).toFixed(1);
+    this.editedLengths.clear();
+    this.marginLeftInput.value = lengthInputValue(p.marginLeftPx ?? p.marginLeft ?? 0);
+    this.marginRightInput.value = lengthInputValue(p.marginRightPx ?? p.marginRight ?? 0);
 
     // 첫 줄 (indent)
-    const indent = p.indent ?? 0;
+    const indent = p.indentPx ?? p.indent ?? 0;
     if (indent > 0) {
       this.firstLineRadios[1].checked = true; // 들여쓰기
-      this.indentInput.value = pxToPt(indent).toFixed(1);
+      this.indentInput.value = lengthInputValue(indent);
       this.indentInput.disabled = false;
     } else if (indent < 0) {
       this.firstLineRadios[2].checked = true; // 내어쓰기
-      this.indentInput.value = pxToPt(Math.abs(indent)).toFixed(1);
+      this.indentInput.value = lengthInputValue(Math.abs(indent));
       this.indentInput.disabled = false;
     } else {
       this.firstLineRadios[0].checked = true; // 보통
@@ -660,8 +670,8 @@ export class ParaShapeDialog {
     }
 
     // 문단 간격 (px → pt)
-    this.spacingBeforeInput.value = pxToPt(p.spacingBefore ?? 0).toFixed(1);
-    this.spacingAfterInput.value = pxToPt(p.spacingAfter ?? 0).toFixed(1);
+    this.spacingBeforeInput.value = spacingInputValue(p.spacingBeforePx, p.spacingBefore);
+    this.spacingAfterInput.value = spacingInputValue(p.spacingAfterPx, p.spacingAfter);
 
     // ── 확장 탭
     const ht = p.headType || 'None';
@@ -687,7 +697,7 @@ export class ParaShapeDialog {
     this.tabResult.tabAutoLeftCb.checked = p.tabAutoLeft ?? false;
     this.tabResult.tabAutoRightCb.checked = p.tabAutoRight ?? false;
     const defSpacing = p.defaultTabSpacing ?? 8000;
-    this.tabResult.defaultTabLabel.textContent = `${(defSpacing / 200).toFixed(1)} pt`;
+    this.tabResult.defaultTabLabel.textContent = `${tabUnitsToPt(defSpacing).toFixed(1)} pt`;
     this.tabResult.renderTabList();
     this.tabResult.renderDeletedTabList();
 
@@ -701,10 +711,13 @@ export class ParaShapeDialog {
       this.bdSideToggles[side] = val ? val.type !== 0 : false;
     }
     // 배경
-    this.borderResult.bgFillSelect.value = p.fillType === 'solid' ? 'solid' : 'none';
+    populateFillSelection(this.borderResult.bgFillSelect, p.fillType ?? 'none');
+    updateFillControls(this.borderResult.bgFillSelect, [
+      this.borderResult.bgFillPicker, this.borderResult.bgPatColorInput, this.borderResult.bgPatShapeSelect,
+    ]);
     this.borderResult.bgFillPicker.value = p.fillColor || '#ffffff';
     this.borderResult.bgPatColorInput.value = p.patternColor || '#000000';
-    this.borderResult.bgPatShapeSelect.value = String(p.patternType ?? 0);
+    this.borderResult.bgPatShapeSelect.value = String(p.patternType ?? -1);
     // 간격 (HWPUNIT → mm)
     const sp = p.borderSpacing ?? [0, 0, 0, 0];
     // bdSpacingInputs: [0]=left, [1]=top, [2]=right, [3]=bottom
@@ -782,22 +795,20 @@ export class ParaShapeDialog {
       mods.alignment = newAlign;
     }
 
-    // 여백 (비교: 원본 px → HWPUNIT 2x 변환 후 비교)
-    const newML = ptToRaw2x(parseFloat(this.marginLeftInput.value) || 0);
-    if (newML !== pxToRaw2x(p.marginLeft ?? 0)) mods.marginLeft = newML;
-
-    const newMR = ptToRaw2x(parseFloat(this.marginRightInput.value) || 0);
-    if (newMR !== pxToRaw2x(p.marginRight ?? 0)) mods.marginRight = newMR;
-
-    // 첫 줄 (indent)
-    let newIndent = 0;
-    const checkedRadio = this.firstLineRadios.find(r => r.checked);
-    if (checkedRadio?.value === 'indent') {
-      newIndent = ptToRaw2x(parseFloat(this.indentInput.value) || 0);
-    } else if (checkedRadio?.value === 'hanging') {
-      newIndent = -ptToRaw2x(parseFloat(this.indentInput.value) || 0);
+    const firstLine = this.firstLineRadios.find(r => r.checked)?.value;
+    const indentSign = firstLine === 'normal' ? 0 : firstLine === 'hanging' ? -1 : 1;
+    for (const [key, input, originalPx, originalRaw, sign] of [
+      ['marginLeft', this.marginLeftInput, p.marginLeftPx ?? p.marginLeft, p.marginLeftRaw, 1],
+      ['marginRight', this.marginRightInput, p.marginRightPx ?? p.marginRight, p.marginRightRaw, 1],
+      ['indent', this.indentInput, p.indentPx ?? p.indent, p.indentRaw, indentSign],
+    ] as const) {
+      const pt = sign === 0 ? 0 : sign * input.valueAsNumber;
+      if (!Number.isFinite(pt)) continue;
+      const directionChanged = key === 'indent' && sign !== Math.sign(originalPx ?? 0);
+      if (!directionChanged && !this.editedLengths.has(input) && pt === Number(lengthInputValue(originalPx ?? 0))) continue;
+      const raw = paragraphLengthFromPt(pt);
+      if (raw !== originalRaw) mods[key] = raw;
     }
-    if (newIndent !== pxToRaw2x(p.indent ?? 0)) mods.indent = newIndent;
 
     // 줄 간격
     const newLSType = this.lineSpacingTypeSelect.value;
@@ -817,12 +828,17 @@ export class ParaShapeDialog {
       : pxToRaw(p.lineSpacing ?? 0);
     if (newLS !== origLS) mods.lineSpacing = newLS;
 
-    // 문단 간격 (비교: 원본 px → HWPUNIT 1x 변환 후 비교)
-    const newSB = ptToRaw(parseFloat(this.spacingBeforeInput.value) || 0);
-    if (newSB !== pxToRaw(p.spacingBefore ?? 0)) mods.spacingBefore = newSB;
-
-    const newSA = ptToRaw(parseFloat(this.spacingAfterInput.value) || 0);
-    if (newSA !== pxToRaw(p.spacingAfter ?? 0)) mods.spacingAfter = newSA;
+    // 표시 반올림이나 다른 속성 편집만으로 원래의 CHAR 단위를 잃지 않도록 한다.
+    for (const [key, input, resolvedPx] of [
+      ['spacingBefore', this.spacingBeforeInput, p.spacingBeforePx],
+      ['spacingAfter', this.spacingAfterInput, p.spacingAfterPx],
+    ] as const) {
+      const original = spacingInputValue(resolvedPx, p[key]);
+      const pt = input.valueAsNumber;
+      if (Number.isFinite(pt) && (original === '' || pt !== Number(original))) {
+        mods[key] = paragraphLengthFromPt(pt);
+      }
+    }
 
     // ── 확장 탭
     const newHT = this.headTypeRadios.find(r => r.checked)?.value || 'None';
@@ -894,20 +910,20 @@ export class ParaShapeDialog {
 
     // 배경
     const newFillType = this.borderResult.bgFillSelect.value;
-    if (newFillType !== (p.fillType ?? 'none')) mods.fillType = newFillType;
     const newFillColor = this.borderResult.bgFillPicker.value;
-    if (newFillColor !== (p.fillColor ?? '#ffffff')) mods.fillColor = newFillColor;
     const newPatColor = this.borderResult.bgPatColorInput.value;
-    if (newPatColor !== (p.patternColor ?? '#000000')) mods.patternColor = newPatColor;
-    // [Issue #1172] patternType: 무늬 없음 = -1 (IR 정합). select '없음' value=-1.
-    // 종전 `|| 0` 은 -1(truthy)을 보존하나 폴백 기본값을 0 으로 두어, patternType=-1
-    // 문단에서 0!=-1 변경 오인 → fillType=solid 강제 주입(배경 생성) 결함을 냈다.
     const parsedPat = parseInt(this.borderResult.bgPatShapeSelect.value, 10);
     const newPatType = Number.isNaN(parsedPat) ? -1 : parsedPat;
-    if (newPatType !== (p.patternType ?? -1)) mods.patternType = newPatType;
-    // 배경이 변경되었으면 fillType도 함께 전송
-    if (mods.fillColor || mods.patternColor || mods.patternType !== undefined) {
-      if (!mods.fillType) mods.fillType = newFillType;
+    if (newFillType !== (p.fillType ?? 'none') || (newFillType === 'solid'
+      && (newFillColor !== (p.fillColor ?? '#ffffff')
+        || newPatColor !== (p.patternColor ?? '#000000')
+        || newPatType !== (p.patternType ?? -1)))) {
+      mods.fillType = newFillType;
+      if (newFillType === 'solid') {
+        mods.fillColor = newFillColor;
+        mods.patternColor = newPatColor;
+        mods.patternType = newPatType;
+      }
     }
 
     // 간격 (mm → HWPUNIT)
@@ -927,6 +943,11 @@ export class ParaShapeDialog {
     if (borderConnect !== (p.borderConnect ?? false)) mods.borderConnect = borderConnect;
     const borderIgnoreMargin = this.borderResult.bdIgnoreMarginCb.checked;
     if (borderIgnoreMargin !== (p.borderIgnoreMargin ?? false)) mods.borderIgnoreMargin = borderIgnoreMargin;
+
+    if (Object.keys(mods).some(key => key.startsWith('border')
+      || ['fillType', 'fillColor', 'patternColor', 'patternType'].includes(key))) {
+      mods.borderFillId = p.borderFillId;
+    }
 
     return mods;
   }

@@ -384,7 +384,7 @@ class MetadataTests(unittest.TestCase):
         }
 
     def verify(self):
-        return release.verify_metadata(self.metadata, Path("/source"), self.root, self.pdf)
+        return release.verify_metadata(self.metadata, Path("/source"), self.root, self.pdf.name)
 
     def test_requires_the_aliased_patched_dependency(self):
         self.assertEqual(self.verify(), "0.45.1")

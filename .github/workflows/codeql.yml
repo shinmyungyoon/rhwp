@@ -3,11 +3,24 @@ name: CodeQL
 on:
   pull_request:
     branches: [main, devel]
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
     paths-ignore:
       # samples는 PR preflight에서 신규 reference-only와 기존 자료 변경을
       # 구분해 CodeQL no-op/full 판정을 발행한다.
       - 'assets/**'
-      - '*.md'
+      # #8267: root instruction documents must reach the fast-pass preflight.
+      - 'CHANGELOG.md'
+      - 'CHANGELOG_EN.md'
+      - 'CONTRIBUTING.md'
+      - 'CONVENTIONS.md'
+      - 'GEMINI.md'
+      - 'QWEN.md'
+      - 'README.md'
+      - 'README_EN.md'
+      - 'ROADMAP.md'
+      - 'SECURITY.md'
+      - 'THIRD_PARTY.md'
+      - 'THIRD_PARTY_LICENSES.md'
       - 'LICENSE'
       - '.github/ISSUE_TEMPLATE/**'
       - '.github/FUNDING.yml'
@@ -23,11 +36,12 @@ on:
 # [Task #1192 F] 같은 PR 에 새 push 가 오면 진행 중 run 을 취소해 중복 실행 제거.
 # Branch push에서는 분석하지 않는다. schedule/manual 분석은 별도 명시 정책이다.
 concurrency:
-  group: codeql-${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  group: codeql-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   trusted_postmerge_reuse:
+    if: ${{ github.event.pull_request.draft != true }}
     uses: ./.github/workflows/trusted-postmerge-ci-reuse.yml
     permissions:
       actions: read
@@ -54,7 +68,7 @@ jobs:
       fast_pass: ${{ needs.trusted_postmerge_reuse.outputs.reuse == 'true' && 'true' || steps.finalize.outputs.fast_pass || 'false' }}
       reason: ${{ needs.trusted_postmerge_reuse.outputs.reuse == 'true' && needs.trusted_postmerge_reuse.outputs.reason || steps.finalize.outputs.reason || 'preflight-unavailable' }}
       candidate_sha: ${{ steps.finalize.outputs.candidate_sha || '' }}
-      codeql_languages: ${{ steps.languages.outputs.codeql_languages || 'javascript-typescript,python,rust' }}
+      codeql_languages: ${{ steps.languages.outputs.codeql_languages || 'javascript-typescript,python,rust,actions' }}
       classification_status: ${{ steps.languages.outputs.classification_status || 'full' }}
       impact_reason: ${{ steps.languages.outputs.reason || 'fail-closed:impact-unavailable' }}
       impact_authority: ${{ steps.collect-impact.outputs.authority || 'unavailable' }}
@@ -73,6 +87,7 @@ jobs:
               'Analyze (javascript-typescript)',
               'Analyze (python)',
               'Analyze (rust)',
+              'Analyze (actions)',
             ];
             const allowedConclusions = new Set(['success', 'skipped', 'neutral']);
             // GitHub Advanced Security can complete the aggregate CodeQL check as
@@ -107,6 +122,16 @@ jobs:
 
             function isAllowedReviewPath(file) {
               const filename = file.filename;
+              if (file.previous_filename && (
+                !file.previous_filename.startsWith('mydocs/')
+                || renderContractPaths.has(file.previous_filename)
+              )) {
+                return false;
+              }
+              if (filename === 'AGENTS.md' || filename === 'CLAUDE.md') {
+                return !file.previous_filename
+                  && (file.status === 'added' || file.status === 'modified');
+              }
               if (filename.startsWith('mydocs/') && !renderContractPaths.has(filename)) {
                 return true;
               }
@@ -164,6 +189,7 @@ jobs:
               return filename.startsWith('.github/workflows/')
                 || filename.startsWith('.github/actions/')
                 || filename === 'scripts/ci-impact-classifier.cjs'
+                || filename === 'scripts/frontend-canvas-gates.mjs'
                 || filename === 'scripts/ci-impact-policy.cjs'
                 || filename === 'scripts/verify_review_only_merge_resolution.py';
             }
@@ -201,7 +227,7 @@ jobs:
                   const fields = new Map(entries);
                   if (entries.length !== fields.size || entries.some(([key, value]) => !key || !value)) return false;
                   const expectedFields = [
-                    'v', 'cv', 'mode', 'rfp', 'wf', 'rust', 'fe', 'render', 'skia', 'ql', 'b',
+                    'v', 'cv', 'mode', 'rfp', 'wf', 'rust', 'fe', 'fc', 'render', 'skia', 'ql', 'b',
                   ];
                   const target = String(latest.target_url || '').match(/\/actions\/runs\/(\d+)$/);
                   if (
@@ -209,7 +235,7 @@ jobs:
                     && latest.creator?.login === 'github-actions[bot]'
                     && fields.size === expectedFields.length
                     && expectedFields.every((field) => fields.has(field))
-                    && fields.get('v') === '6'
+                    && fields.get('v') === '9'
                     && fields.get('rfp') === '1'
                     && fields.get('b') === pr.base.sha
                     && target
@@ -359,6 +385,14 @@ jobs:
                 pull_number: pr.number,
                 per_page: 100,
               });
+              // REST 목록은 최대 3,000개이므로 전체 변경 수와 맞을 때만 좁게 판정한다.
+              const expectedPrFileCount = pr.changed_files;
+              if (!Number.isSafeInteger(expectedPrFileCount)
+                || expectedPrFileCount < 0
+                || prFiles.length !== expectedPrFileCount) {
+                setResult(false, 'pull-file-list-incomplete');
+                return;
+              }
               const hasCiExecutionSurfaceChange = prFiles.some((file) => (
                 isCiExecutionPath(file.filename)
                 || isCiExecutionPath(file.previous_filename || '')
@@ -388,12 +422,12 @@ jobs:
                 return;
               }
 
-              const latestCommitSha = commits.at(-1).sha;
-              const { data: latestCommit } = await github.rest.repos.getCommit({
-                owner,
-                repo,
-                ref: latestCommitSha,
-              });
+              const latestCommit = commits.at(-1);
+              const latestCommitSha = latestCommit.sha;
+              if (latestCommitSha !== pr.head.sha) {
+                setResult(false, 'review-tail-parent-mismatch');
+                return;
+              }
               if (isCurrentBaseUpdateMerge(latestCommit, pr.base.sha)) {
                 if (prFiles.some((file) => isCiExecutionPath(file.filename))) {
                   setResult(false, 'current-base-source-ci-execution-change');
@@ -428,14 +462,10 @@ jobs:
               let expectedSha = pr.head.sha;
 
               for (let index = commits.length - 1; index >= 0; index -= 1) {
-                const sha = commits[index].sha;
-                const { data: commit } = await github.rest.repos.getCommit({
-                  owner,
-                  repo,
-                  ref: sha,
-                });
+                const commit = commits[index];
+                const sha = commit.sha;
                 const parents = commit.parents || [];
-                if (sha !== expectedSha || commit.sha !== sha) {
+                if (sha !== expectedSha) {
                   setResult(false, 'review-tail-parent-mismatch');
                   return;
                 }
@@ -456,10 +486,18 @@ jobs:
                   core.info(`including current-base update merge bridge ${sha}`);
                   continue;
                 }
-                const files = commit.files || [];
-
-                // The commit endpoint may truncate very large file lists. Fall back to full CodeQL.
-                if (files.length === 0 || files.length >= 300) {
+                // 300개를 넘는 증적 커밋도 끝까지 읽는다. API 상한에서는 전체 CI로 돌아간다.
+                const files = await github.paginate(github.rest.repos.getCommit, {
+                  owner, repo, ref: sha, per_page: 100,
+                }, ({ data }) => {
+                  if (data.sha !== sha || !Array.isArray(data.files) || !data.files.length) {
+                    throw new Error(`unusable-commit-file-page:${sha}`);
+                  }
+                  return data.files;
+                });
+                if (files.length === 0 || files.length >= 3000
+                  || files.some((file) => !file?.filename)
+                  || new Set(files.map((file) => file.filename)).size !== files.length) {
                   setResult(false, `unusable-file-list:${sha}`);
                   return;
                 }
@@ -608,7 +646,7 @@ jobs:
 
       # [#3790 Stage 5B] PR head가 classifier를 바꿔 자기 CodeQL 언어를 줄일 수 없도록
       # pull_request.base.sha의 classifier만 실행한다. push·schedule·수동 실행과 모든
-      # checkout/수집/classifier 오류는 아래 finalizer에서 세 언어 full로 닫는다.
+      # checkout/수집/classifier 오류는 아래 finalizer에서 네 언어 full로 닫는다.
       - name: Check out trusted CodeQL impact classifier
         id: checkout-impact-classifier
         if: ${{ steps.finalize.outputs.fast_pass != 'true' }}
@@ -668,6 +706,13 @@ jobs:
                 pull_number: context.payload.pull_request.number,
                 per_page: 100,
               });
+              // REST 목록은 최대 3,000개이므로 전체 변경 수와 맞을 때만 좁게 판정한다.
+              const expectedPrFileCount = context.payload.pull_request.changed_files;
+              if (!Number.isSafeInteger(expectedPrFileCount)
+                || expectedPrFileCount < 0
+                || files.length !== expectedPrFileCount) {
+                throw new Error('Pull request file inventory incomplete');
+              }
               writeInput({
                 eventName: context.eventName,
                 files: files.map((file) => ({
@@ -705,7 +750,7 @@ jobs:
           RAW_REASON: ${{ steps.impact.outputs.reason }}
         run: |
           set -euo pipefail
-          all_languages='javascript-typescript,python,rust'
+          all_languages='javascript-typescript,python,rust,actions'
           languages="${RAW_LANGUAGES}"
           status="${RAW_STATUS}"
           reason="${RAW_REASON}"
@@ -715,15 +760,28 @@ jobs:
             status='full'
             reason='fail-closed:impact-unavailable'
           else
+            # PR classifiers are loaded from trusted base. During migration,
+            # expand its legacy full selection rather than omit Actions.
+            if [[ "${status}" == 'full' && "${languages}" == 'javascript-typescript,python,rust' ]]; then
+              languages="${all_languages}"
+            fi
             case "${languages}" in
               'none') ;;
               'javascript-typescript') ;;
               'python') ;;
               'rust') ;;
+              'actions') ;;
               'javascript-typescript,python') ;;
               'javascript-typescript,rust') ;;
               'python,rust') ;;
               'javascript-typescript,python,rust') ;;
+              'javascript-typescript,actions') ;;
+              'python,actions') ;;
+              'rust,actions') ;;
+              'javascript-typescript,python,actions') ;;
+              'javascript-typescript,rust,actions') ;;
+              'python,rust,actions') ;;
+              'javascript-typescript,python,rust,actions') ;;
               *)
                 languages="${all_languages}"
                 status='full'
@@ -751,7 +809,7 @@ jobs:
           FAST_PASS: ${{ steps.finalize.outputs.fast_pass || 'false' }}
           FAST_PASS_REASON: ${{ steps.finalize.outputs.reason || 'preflight-unavailable' }}
           IMPACT_AUTHORITY: ${{ steps.collect-impact.outputs.authority || 'unavailable' }}
-          CODEQL_LANGUAGES: ${{ steps.languages.outputs.codeql_languages || 'javascript-typescript,python,rust' }}
+          CODEQL_LANGUAGES: ${{ steps.languages.outputs.codeql_languages || 'javascript-typescript,python,rust,actions' }}
           CLASSIFICATION_STATUS: ${{ steps.languages.outputs.classification_status || 'full' }}
           IMPACT_REASON: ${{ steps.languages.outputs.reason || 'fail-closed:impact-unavailable' }}
         run: |
@@ -778,14 +836,16 @@ jobs:
 
   analyze:
     name: Analyze (${{ matrix.language }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+    runs-on: ubuntu-24.04
+    # 대형 Rust PR은 추출과 보안 쿼리 평가가 45분을 넘을 수 있다.
+    # 분석 범위를 줄이지 않고 실제 완료까지 허용한다.
+    timeout-minutes: 90
     needs: preflight
-    if: ${{ always() && needs.preflight.outputs.fast_pass != 'true' }}
+    if: ${{ always() && github.event.pull_request.draft != true && needs.preflight.outputs.fast_pass != 'true' }}
     # preflight가 cancel·runner 장애로 job output을 발행하지 못해도 빈 선택이
-    # 세 no-op success로 열리지 않도록 consumer에서 다시 세 언어 full로 닫는다.
+    # 네 no-op success로 열리지 않도록 consumer에서 다시 네 언어 full로 닫는다.
     env:
-      SELECTED_LANGUAGES: ${{ needs.preflight.outputs.codeql_languages || 'javascript-typescript,python,rust' }}
+      SELECTED_LANGUAGES: ${{ needs.preflight.outputs.codeql_languages || 'javascript-typescript,python,rust,actions' }}
     permissions:
       security-events: write
       contents: read
@@ -793,10 +853,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [javascript-typescript, python, rust]
+        language: [javascript-typescript, python, rust, actions]
 
     steps:
-      # matrix job 이름은 세 언어 모두 유지한다. 선택되지 않은 언어도 명시적 success로
+      # matrix job 이름은 네 언어 모두 유지한다. 선택되지 않은 언어도 명시적 success로
       # 끝나므로 현재·향후 required check가 check 부재로 pending되지 않는다.
       - name: Skip unselected language
         if: ${{ !contains(format(',{0},', env.SELECTED_LANGUAGES), format(',{0},', matrix.language)) }}
@@ -811,14 +871,14 @@ jobs:
       # 포화·스톨) 및 task_m100_3289_report.md 거버넌스 절 참조.
       - name: Initialize CodeQL (non-Rust)
         if: ${{ matrix.language != 'rust' && contains(format(',{0},', env.SELECTED_LANGUAGES), format(',{0},', matrix.language)) }}
-        uses: github/codeql-action/init@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4 (2026-10-06)
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: ${{ matrix.language }}
 
       - name: Initialize CodeQL (Rust)
         id: init-rust-pr
         if: ${{ matrix.language == 'rust' && contains(format(',{0},', env.SELECTED_LANGUAGES), format(',{0},', matrix.language)) && github.event_name == 'pull_request' }}
-        uses: github/codeql-action/init@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4 (2026-10-06)
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: rust
           build-mode: none
@@ -828,7 +888,7 @@ jobs:
       # #6877에서 제외한 내부 metric 3개만 생략한다. PR의 paths는 가져오지 않는다.
       - name: Initialize CodeQL (Rust post-merge)
         if: ${{ matrix.language == 'rust' && contains(format(',{0},', env.SELECTED_LANGUAGES), format(',{0},', matrix.language)) && github.event_name == 'push' && github.ref == 'refs/heads/devel' }}
-        uses: github/codeql-action/init@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4 (2026-10-06)
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: rust
           build-mode: none
@@ -837,7 +897,7 @@ jobs:
       # main push, schedule, workflow_dispatch retain all paths and all queries.
       - name: Initialize CodeQL (Rust full scan)
         if: ${{ matrix.language == 'rust' && contains(format(',{0},', env.SELECTED_LANGUAGES), format(',{0},', matrix.language)) && github.event_name != 'pull_request' && !(github.event_name == 'push' && github.ref == 'refs/heads/devel') }}
-        uses: github/codeql-action/init@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4 (2026-10-06)
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: rust
           build-mode: none
@@ -926,7 +986,7 @@ jobs:
       - name: Perform CodeQL Analysis
         id: codeql-analyze
         if: ${{ contains(format(',{0},', env.SELECTED_LANGUAGES), format(',{0},', matrix.language)) }}
-        uses: github/codeql-action/analyze@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4 (2026-10-06)
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         env:
           CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR: ${{ runner.temp }}/codeql-rust-cargo-target
 

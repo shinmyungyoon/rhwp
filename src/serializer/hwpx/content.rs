@@ -52,9 +52,8 @@ fn extract_script_items(original: &str) -> Vec<(String, String)> {
 }
 
 fn extract_metadata_block(original: &str) -> Option<&str> {
-    let open = original.find("<opf:metadata>")?;
-    let close = original[open..].find("</opf:metadata>")? + open + "</opf:metadata>".len();
-    Some(&original[open..close])
+    let (start, end) = crate::parser::hwpx::content::metadata_range(original)?;
+    Some(&original[start..end])
 }
 
 /// content.hpf XML 생성
@@ -64,6 +63,41 @@ pub fn write_content_hpf(
     // `(소속 구역 인덱스, id, href)` — 매니페스트 순서가 바탕쪽의 구역 소속이다 (#6907).
     master_items: &[(usize, String, String)],
     original_content_hpf: Option<&[u8]>,
+) -> Result<Vec<u8>, SerializeError> {
+    write_content_hpf_with_scripts(
+        section_hrefs,
+        bin_data,
+        master_items,
+        original_content_hpf,
+        &[],
+    )
+}
+
+pub(super) fn write_content_hpf_with_scripts(
+    section_hrefs: &[String],
+    bin_data: &[BinDataEntry],
+    master_items: &[(usize, String, String)],
+    original_content_hpf: Option<&[u8]>,
+    additional_scripts: &[(&str, &str)],
+) -> Result<Vec<u8>, SerializeError> {
+    write_content_hpf_with_parts(
+        section_hrefs,
+        bin_data,
+        master_items,
+        original_content_hpf,
+        additional_scripts,
+        false,
+    )
+}
+
+/// content.hpf. `memo_extended`면 한컴처럼 header 다음에 메모 댓글 관계 파트를 올린다.
+pub fn write_content_hpf_with_parts(
+    section_hrefs: &[String],
+    bin_data: &[BinDataEntry],
+    master_items: &[(usize, String, String)],
+    original_content_hpf: Option<&[u8]>,
+    additional_scripts: &[(&str, &str)],
+    memo_extended: bool,
 ) -> Result<Vec<u8>, SerializeError> {
     // 원본 metadata 블록(있으면) — 본문과 무관한 저작자/일자/주제 보존용.
     let original_str = original_content_hpf.and_then(|b| std::str::from_utf8(b).ok());
@@ -154,6 +188,17 @@ pub fn write_content_hpf(
             ("media-type", "application/xml"),
         ],
     )?;
+    if memo_extended {
+        empty_tag(
+            &mut w,
+            "opf:item",
+            &[
+                ("id", "memoextended"),
+                ("href", crate::model::memo_extended::HWPX_ENTRY),
+                ("media-type", "application/xml"),
+            ],
+        )?;
+    }
 
     // [#6907] 바탕쪽은 **그 소속 구역 바로 앞**에 놓는다 — 이 매니페스트 순서가
     // 곧 바탕쪽의 구역 소속이기 때문이다(파서는 `sectionN.xml` 항목을 만나면
@@ -210,8 +255,13 @@ pub fn write_content_hpf(
     )?;
 
     // [#3557] Scripts/* 항목 — 원본 태그 원문 splice(id·media-type 보존).
-    let script_items: Vec<(String, String)> =
+    let mut script_items: Vec<(String, String)> =
         original_str.map(extract_script_items).unwrap_or_default();
+    for (id, path) in additional_scripts {
+        script_items.push((id.to_string(), format!(
+            "<opf:item id=\"{id}\" href=\"{path}\" media-type=\"application/x-javascript ;charset=utf-16\"/>"
+        )));
+    }
     for (_, tag) in &script_items {
         w.get_mut()
             .write_all(tag.as_bytes())

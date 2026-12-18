@@ -27,6 +27,36 @@ const CARGO_BLOCK_START = '# BEGIN RHWP GENERATED TEST TARGETS';
 const CARGO_BLOCK_END = '# END RHWP GENERATED TEST TARGETS';
 const RUST_MODULE_NAME = /^[a-z][a-z0-9_]*$/;
 
+// 같은 suite에 모인 검사들이 같은 helper 파일을 중복 mod로 읽지 않게 한다.
+// 소비 검사가 서로 다른 suite로 재배정돼도 각 harness가 자기 helper를 한 번 공급한다.
+const SHARED_SUPPORT_MODULES = [
+  {
+    module: 'legacy_bold_tracking',
+    source: 'src/renderer/legacy_font_advances/tracking.rs',
+    consumers: ['tests/cases/native_pua_host_font_protocol.rs'],
+  },
+  {
+    module: 'legacy_shadow_fixture',
+    source: 'tests/common/legacy_shadow_fixture.rs',
+    consumers: [
+      'tests/cases/issue_8856_legacy_continuous_shadow.rs',
+      'tests/cases/skia_native_glyph_replay.rs',
+    ],
+  },
+  {
+    module: 'replacement_symbol_cell',
+    source: 'tests/common/issue_8856_replacement_symbol_cell.rs',
+    consumers: ['tests/cases/skia_native_glyph_replay.rs'],
+  },
+  {
+    module: 'font_symbol_bitmap',
+    source: 'src/renderer/font_symbol_coverage/bitmap.rs',
+    consumers: [
+      'tests/cases/issue_8153_symbol_coverage.rs',
+    ],
+  },
+];
+
 function assertRecord(value, label) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error(`${label}은 객체여야 합니다.`);
@@ -249,7 +279,7 @@ function addedPathsAgainstBase(root, ref) {
   return execFileSync(
     'git',
     ['diff', '--diff-filter=A', '--name-only', ref, 'HEAD', '--'],
-    { cwd: root, encoding: 'utf8' },
+    { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
   )
     .split('\n')
     .filter(Boolean);
@@ -321,7 +351,7 @@ function changedPathsAgainstBase(root, baseRef, diffFilter = null) {
   return execFileSync(
     'git',
     arguments_,
-    { cwd: root, encoding: 'utf8' },
+    { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
   ).split('\0').filter(Boolean);
 }
 
@@ -683,6 +713,14 @@ export function deriveManifest(root = ROOT) {
 }
 
 export function renderHarness(suite, sources) {
+  const sourceSet = new Set(sources);
+  const sharedModules = SHARED_SUPPORT_MODULES
+    .filter(({ consumers }) => consumers.some((source) => sourceSet.has(source)))
+    .map(({ module, source }) => {
+      const modulePath = path.posix.relative(GENERATED_TEST_DIRECTORY, source);
+      return `#[path = "${modulePath}"]\nmod ${module};`;
+    })
+    .join('\n\n');
   const modules = [...sources]
     .sort((left, right) => left.localeCompare(right))
     .map((source) => {
@@ -697,6 +735,7 @@ export function renderHarness(suite, sources) {
     '//! 직접 수정하지 말고 suite manifest 생성기를 사용한다.',
     `//! suite: ${suite}`,
     '',
+    ...(sharedModules ? [sharedModules, ''] : []),
     modules,
     '',
   ].join('\n');

@@ -7,7 +7,7 @@
 //! 그 행의 물리 밴드를 얼마나 소비했든 컷에 적을 자리가 없다 — 이어받는 조각은 빈
 //! `start_cut` 을 받아 같은 칸을 **첫 유닛부터 다시 칠한다.**
 //!
-//! `samples/task2287/1342000_edu_curriculum_map.hwp` 행 29 의 칸은 셋 다 걸침 칸이다
+//! `mydocs/pr/assets/issue7445/education-curriculum-map/1342000_edu_curriculum_map.hwp` 행 29 의 칸은 셋 다 걸침 칸이다
 //! (`(29,2) (29,3) (29,4)` 모두 `row_span=2`).
 //!
 //! ```text
@@ -36,18 +36,20 @@
 //! (내부 분할 · 중복 없음 · 내용 보존)을 잠그되, 조각 경계의 정확한 줄 수(우리 14 대
 //! 오라클 16)는 별개 축이라 잠그지 않는다.
 //!
-//! # 쪽을 늘리는 방향은 오라클과 어긋난다
+//! # 전체 쪽수의 독립 기준
 //!
-//! 이 문서의 쪽 정렬은 1..144쪽에서 오프셋 0 이다(`export-text` ↔ 정본 PDF 순차 정렬,
-//! `#7226` 코멘트). 겹침을 "행을 다음 쪽으로 밀어" 없애는 접근(기각된 가설 4·6)은
-//! 쪽수를 413 → 414 로 늘려 그 뒤를 전부 어긋나게 한다 — 아래 쪽수 검사가 그것을 막는다.
+//! 같은 원본의 한컴 Print PDF와 Native/fresh WASM 출력은 모두 415쪽이다. 전체 쪽수는
+//! 복원한 `oracle_page_count_baseline.tsv`에서 검사한다. 이 파일은 소유·중복을 검사한다.
+//! 기준: `mydocs/pr/assets/issue7445/education-curriculum-map/current-source-hancom2020-print.pdf`.
+//! #7743 전쪽 검증과 독립 PDF: mydocs/pr/assets/issues7739_7743_20261119/analysis.md.
 #![cfg(not(target_arch = "wasm32"))]
 
 use rhwp::diagnostics::layout_anomaly::{scan_page, AnomalyOptions};
 use rhwp::document_core::DocumentCore;
 use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 
-const TARGET: &str = "samples/task2287/1342000_edu_curriculum_map.hwp";
+const TARGET: &str =
+    "mydocs/pr/assets/issue7445/education-curriculum-map/1342000_edu_curriculum_map.hwp";
 /// 걸침 전용 행(모든 칸 `row_span=2`)의 시수 칸.
 const ROW: u16 = 29;
 const COL: u16 = 3;
@@ -107,17 +109,15 @@ fn cell_lines(root: &RenderNode, row: u16, col: u16) -> Vec<String> {
 fn target_fragments(core: &DocumentCore) -> ((u32, Vec<String>), (u32, Vec<String>)) {
     let mut anchored: Vec<(u32, Vec<String>)> = Vec::new();
     for page in 0..core.page_count() {
-        let Ok(tree) = core.build_page_render_tree(page) else {
-            continue;
-        };
+        let tree = core.build_page_render_tree(page).expect("전쪽 렌더 성공");
         let lines = cell_lines(&tree.root, ROW, COL);
         if lines.iter().any(|l| l.contains(FIRST_FRAGMENT_ANCHOR)) {
             anchored.push((page, lines));
         }
     }
     assert!(
-        !anchored.is_empty(),
-        "앞 조각(`{FIRST_FRAGMENT_ANCHOR}`)을 못 찾았습니다 — 검사 대상이 비었습니다"
+        anchored.len() == 1,
+        "앞 조각(`{FIRST_FRAGMENT_ANCHOR}`)은 정확히 하나여야 합니다: {anchored:?}"
     );
     let first = anchored.remove(0);
     let next_page = first.0 + 1;
@@ -149,16 +149,6 @@ fn the_continuation_page_has_no_text_overlap() {
         overlaps.is_empty(),
         "{page}쪽(0-based)에 글자 겹침이 남았습니다 {}건: {overlaps:?}",
         overlaps.len()
-    );
-}
-
-/// 겹침을 쪽을 늘려 없애면 안 된다 — 이 구간의 쪽 번호는 이미 정본과 같다.
-#[test]
-fn the_fix_does_not_add_a_page() {
-    assert_eq!(
-        core().page_count(),
-        413,
-        "쪽수가 변했습니다 — 이 문서의 1..144쪽은 정본(415쪽)과 오프셋 0 으로 정렬한다"
     );
 }
 

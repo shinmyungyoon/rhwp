@@ -165,7 +165,7 @@ fn hwpx_section0_xml(bytes: &[u8]) -> String {
         let mut file = zip.by_index(index).expect("zip entry");
         if file
             .name()
-            .expect("valid ZIP entry name")
+            .expect("ZIP 엔트리 이름")
             .contains("section0.xml")
         {
             let mut xml = String::new();

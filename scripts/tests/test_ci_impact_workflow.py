@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
 import textwrap
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -515,11 +517,12 @@ class CiImpactWorkflowTests(unittest.TestCase):
             "BUILD_ARCHIVE_B_RESULT": "skipped",
             "BUILD_ARCHIVE_C_RESULT": "skipped",
             "BUILD_ARCHIVE_D_RESULT": "skipped",
+            "BUILD_ARCHIVE_E_RESULT": "skipped",
             "TEST_ARCHIVE_A_1_RESULT": "skipped",
             "TEST_ARCHIVE_B_1_RESULT": "skipped",
             "TEST_ARCHIVE_C_1_RESULT": "skipped",
             "TEST_ARCHIVE_D_1_RESULT": "skipped",
-            "TEST_ARCHIVE_D_2_RESULT": "skipped",
+            "TEST_ARCHIVE_E_1_RESULT": "skipped",
             "LINT_RESULT": "skipped",
             "NATIVE_SKIA_RESULT": "skipped",
             "FRONTEND_UNIT_RESULT": "success",
@@ -540,9 +543,10 @@ class CiImpactWorkflowTests(unittest.TestCase):
         expected_defaults = {
             "rust_required": "'true'",
             "frontend_mode": "'package'",
+            "frontend_canvas_required": "'true'",
             "render_required": "'true'",
             "native_skia_required": "'true'",
-            "codeql_languages": "'javascript-typescript,python,rust'",
+            "codeql_languages": "'javascript-typescript,python,rust,actions'",
             "classification_status": "'full'",
             "classifier_version": "'unavailable'",
             "impact_reason": "'fail-closed:impact-unavailable'",
@@ -642,7 +646,7 @@ class CiImpactWorkflowTests(unittest.TestCase):
 
     def test_label_events_do_not_restart_ci_and_manual_dispatch_forces_full(self) -> None:
         self.assertIn(
-            "types: [opened, reopened, synchronize]",
+            "types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]",
             self.workflow,
         )
         self.assertNotIn("labeled, unlabeled", self.workflow)
@@ -677,7 +681,7 @@ class CiImpactWorkflowTests(unittest.TestCase):
         package = self._job("frontend-package-gates")
         install = self._step("Install frontend package dependencies", package)
 
-        self.assertIn("timeout-minutes: 30", package)
+        self.assertIn("timeout-minutes: 60", package)
         expected_commands = [
             f"npm --prefix {package_path} ci --no-audit --prefer-offline"
             for package_path in (
@@ -695,6 +699,23 @@ class CiImpactWorkflowTests(unittest.TestCase):
         self.assertEqual(expected_commands, actual_commands)
         self.assertNotIn("--offline", install)
         self.assertNotIn("--ignore-scripts", install)
+
+    def test_frontend_canvas_shares_one_release_package_and_requires_browser_execution(self) -> None:
+        package = self._job("frontend-package-gates")
+        optimized = self._step("Build optimized WASM for frontend Canvas gates", package)
+        development = self._step("Build fresh WASM package for frontend gates", package)
+        browser = self._step("Run frontend Canvas gates", package)
+        self.assertIn("frontend_canvas_required == 'true'", optimized)
+        self.assertIn("frontend_canvas_required != 'true'", development)
+        self.assertIn("--profile release --build-mode standard", optimized)
+        self.assertIn("frontend_canvas_required == 'true'", browser)
+        self.assertIn("node scripts/frontend-canvas-gates.mjs", browser)
+        self.assertIn("/output/frontend-canvas-build/build.json", browser)
+        self.assertNotIn("continue-on-error", browser)
+        for command in ("cargo build", "export-pdf", "RHWP_RENDER_DIFF_PDF"):
+            self.assertNotIn(command, browser)
+        bindings = self._step("Verify WASM bindings and editor embed contract", package)
+        self.assertIn("scripts/tests/frontend-canvas-gates.test.mjs", bindings)
 
     def test_rust_lint_and_archive_builder_require_rust_axis(self) -> None:
         lint = self._job("lint")
@@ -715,6 +736,11 @@ class CiImpactWorkflowTests(unittest.TestCase):
             (
                 "build-test-archive-d",
                 "integration-d",
+                "needs: [preflight, resolve-nextest-duration-policy]",
+            ),
+            (
+                "build-test-archive-e",
+                "integration-e",
                 "needs: [preflight, resolve-nextest-duration-policy]",
             ),
         ):
@@ -776,32 +802,115 @@ class CiImpactWorkflowTests(unittest.TestCase):
         self.assertLess(cleanup.index(threshold), cleanup.index(removal))
         self.assertIn("Skip cleanup: ${available_gb}GB available", cleanup)
 
-    def test_native_skia_apt_timeout_skips_only_the_unavailable_runtime_lane(self) -> None:
-        native_skia = self._job("native-skia-tests")
-        install = self._step("Install native Skia runtime packages", native_skia)
+    def test_native_skia_apt_timeout_fails_instead_of_skipping_tests(self) -> None:
+        native = self._job("native-skia-tests")
+        install = self._step("Install native Skia runtime packages", native)
+        self.assertIn("timeout 180 apt-get", install)
+        self.assertIn("native_skia_runtime_ready", install)
+        self.assertIn('exit "${status}"', install)
+        self.assertNotIn("available=false", install)
+        self.assertNotIn("Native Skia tests skipped", install)
+        for name in ("Prepare derived Rust test suites", "Native Skia tests"):
+            self.assertNotIn("        if:", self._step(name, native))
+        for option in ("Acquire::Retries=3", "Acquire::http::Timeout=30",
+                       "Acquire::https::Timeout=30", "DPkg::Lock::Timeout=60"):
+            self.assertIn(option, install)
 
-        self.assertIn("DEBIAN_FRONTEND=noninteractive", install)
-        self.assertEqual(1, install.count("timeout 180 apt-get"))
-        self.assertIn("id: native-skia-runtime", native_skia)
-        self.assertIn('if [[ "${status}" -eq 124 ]]', install)
-        self.assertIn("available=false", install)
-        self.assertIn("Native Skia tests skipped", install)
-        self.assertIn("available=true", install)
-        for option in [
-            "Acquire::Retries=3",
-            "Acquire::http::Timeout=30",
-            "Acquire::https::Timeout=30",
-            "DPkg::Lock::Timeout=60",
-        ]:
-            with self.subTest(option=option):
-                self.assertIn(option, install)
-        self.assertIn('install_apt update', install)
-        self.assertIn('install_apt install -y --no-install-recommends', install)
-        prepare = self._step("Prepare derived Rust test suites", native_skia)
-        test = self._step("Native Skia tests", native_skia)
-        condition = "steps.native-skia-runtime.outputs.available != 'false'"
-        self.assertIn(condition, prepare)
-        self.assertIn(condition, test)
+    def _run_native_skia_bootstrap(self, *, ready=False, update_errors=(),
+                                   install_errors=(), missing_after_install=False,
+                                   wrong_family=False):
+        # 실제 workflow 셸을 실행하되 시스템 패키지·글꼴은 수정하지 않는다.
+        step = self._step("Install native Skia runtime packages", self._job("native-skia-tests"))
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            binaries = root / "bin"
+            binaries.mkdir()
+            font = root / "font.ttf"
+            font.write_text("bootstrap readability fixture", encoding="utf-8")
+            commands = {
+                "sudo": 'exec "$@"',
+                "pkg-config": '[ "$RHWP_TEST_READY" = 1 ] || [ -f "$RHWP_TEST_MARKER" ]',
+                "fc-match": 'case "$*" in *family*) if [ "$RHWP_TEST_WRONG_FAMILY" = 1 ]; then echo Other; else echo "DejaVu Sans"; fi;; *) echo "$RHWP_TEST_FONT";; esac',
+                "timeout": textwrap.dedent("""\
+                    test "$1" = 180 || exit 98
+                    shift
+                    test "$1" = apt-get || exit 98
+                    for arg in "$@"; do
+                        case "$arg" in
+                            update) verb=update; errors=$RHWP_TEST_UPDATE_ERRORS ;;
+                            install) verb=install; errors=$RHWP_TEST_INSTALL_ERRORS ;;
+                        esac
+                    done
+                    test -n "$verb" || exit 98
+                    previous="$(grep -cx "apt $verb" "$RHWP_TEST_APT_LOG" || true)"
+                    printf 'apt %s\\n' "$verb" >> "$RHWP_TEST_APT_LOG"
+                    for status in $errors; do
+                        if [ "$previous" -eq 0 ]; then
+                            exit "$status"
+                        fi
+                        previous=$((previous - 1))
+                    done
+                    exec "$@"
+                    """),
+                "apt-get": 'for arg in "$@"; do if [ "$arg" = install ] && [ "$RHWP_TEST_NO_MARKER" != 1 ]; then touch "$RHWP_TEST_MARKER"; fi; done',
+                "sleep": 'printf "sleep %s\\n" "$*" >> "$RHWP_TEST_APT_LOG"',
+            }
+            for name, command in commands.items():
+                path = binaries / name
+                path.write_text("#!/bin/sh\n" + command + "\n", encoding="utf-8")
+                path.chmod(0o755)
+            log = root / "apt.log"
+            log.touch()
+            env = {**os.environ, "PATH": str(binaries) + os.pathsep + os.environ["PATH"],
+                   "GITHUB_OUTPUT": str(root / "outputs"), "RHWP_TEST_MARKER": str(root / "ready"),
+                   "RHWP_TEST_FONT": str(font), "RHWP_TEST_APT_LOG": str(log),
+                   "RHWP_TEST_READY": str(int(ready)),
+                   "RHWP_TEST_UPDATE_ERRORS": " ".join(map(str, update_errors)),
+                   "RHWP_TEST_INSTALL_ERRORS": " ".join(map(str, install_errors)),
+                   "RHWP_TEST_NO_MARKER": str(int(missing_after_install)),
+                   "RHWP_TEST_WRONG_FAMILY": str(int(wrong_family))}
+            result = subprocess.run(["bash", "-e", "-c", script], env=env,
+                                    text=True, capture_output=True, timeout=10)
+            return result, log.read_text().splitlines()
+
+    def test_native_skia_ready_dependencies_do_not_call_apt(self):
+        result, calls = self._run_native_skia_bootstrap(ready=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, [])
+
+    def test_native_skia_timeout_fails_after_three_retries(self):
+        result, calls = self._run_native_skia_bootstrap(update_errors=(124,) * 5)
+        self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
+        self.assertEqual(calls, ["apt update", "sleep 60"] * 3 + ["apt update"])
+
+    def test_native_skia_apt_error_fails_with_last_status(self):
+        result, calls = self._run_native_skia_bootstrap(update_errors=(124, 100, 124, 100))
+        self.assertEqual(result.returncode, 100, result.stdout + result.stderr)
+        self.assertEqual(calls, ["apt update", "sleep 60"] * 3 + ["apt update"])
+
+    def test_native_skia_update_can_succeed_on_third_retry(self):
+        result, calls = self._run_native_skia_bootstrap(update_errors=(124,) * 3)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(calls, ["apt update", "sleep 60"] * 3 + ["apt update", "apt install"])
+
+    def test_native_skia_retries_install_without_repeating_update(self):
+        result, calls = self._run_native_skia_bootstrap(install_errors=(100,))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(calls, ["apt update", "apt install", "sleep 60", "apt install"])
+
+    def test_native_skia_install_must_restore_actual_dependencies(self):
+        result, calls = self._run_native_skia_bootstrap()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(calls, ["apt update", "apt install"])
+
+    def test_native_skia_successful_apt_without_dependencies_is_failure(self):
+        result, _ = self._run_native_skia_bootstrap(missing_after_install=True)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_native_skia_wrong_fallback_family_is_not_ready(self):
+        result, _ = self._run_native_skia_bootstrap(ready=True, wrong_family=True)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_native_skia_starts_after_preflight_without_lane_serialization(self) -> None:
         native = self._job("native-skia-tests")
@@ -831,7 +940,12 @@ class CiImpactWorkflowTests(unittest.TestCase):
         self.assertTrue(targets)
         for target in targets:
             with self.subTest(target=target):
-                self.assertIn(f"'tests/{target}.rs'", classifier)
+                source = TESTS_DIR / "cases" / f"{target}.rs"
+                if not source.is_file():
+                    source = TESTS_DIR / f"{target}.rs"
+                self.assertTrue(source.is_file(), f"missing Native Skia target source: {target}")
+                source_path = source.relative_to(TESTS_DIR.parent).as_posix()
+                self.assertIn(f"'{source_path}'", classifier)
 
     def test_discovery_finds_the_known_file_gated_native_skia_tests(self) -> None:
         """발견 패턴이 망가지면 아래 테스트가 조용히 무의미해진다.
@@ -1033,14 +1147,17 @@ mod support;
         }
         self.assertTrue(release_test)
         self.assertEqual(release_test, release)
+        # These native-only cases live below tests/cases, outside the root-file
+        # discovery above, and default-feature archives compile them out.
+        self.assertTrue({"skia_region_plan", "skia_host_surface"}.issubset(release_test))
 
     def test_rust_workers_wait_only_for_their_archive_partition(self) -> None:
+        self.assertIn("needs: [preflight, build-test-archive-a]", self._job("test-archive-a-shard-1"))
         for archive_label, index, partition in (
-            ("a", 1, "hash:1/1"),
+            ("e", 1, "hash:1/1"),
             ("b", 1, "hash:1/1"),
             ("c", 1, "hash:1/1"),
-            ("d", 1, "hash:1/2"),
-            ("d", 2, "hash:2/2"),
+            ("d", 1, "hash:1/1"),
         ):
             job_name = f"test-archive-{archive_label}-shard-{index}"
             with self.subTest(job=job_name):
@@ -1085,6 +1202,7 @@ mod support;
             "Download archive B expected count",
             "Download archive C expected count",
             "Download archive D expected count",
+            "Download archive E expected count",
             "Download shard counts",
             "Verify archive shard totals",
         ):
@@ -1093,11 +1211,6 @@ mod support;
                     "needs.preflight.outputs.rust_required == 'true'",
                     self._step(step_name, aggregate),
                 )
-                for shard in (1, 2):
-                    self.assertIn(
-                        f"needs['test-archive-d-shard-{shard}'].result == 'success'",
-                        self._step(step_name, aggregate),
-                    )
 
     def test_aggregate_accepts_every_supported_stage4_lane(self) -> None:
         rust_success = {
@@ -1107,11 +1220,12 @@ mod support;
             "BUILD_ARCHIVE_B_RESULT": "success",
             "BUILD_ARCHIVE_C_RESULT": "success",
             "BUILD_ARCHIVE_D_RESULT": "success",
+            "BUILD_ARCHIVE_E_RESULT": "success",
             "TEST_ARCHIVE_A_1_RESULT": "success",
             "TEST_ARCHIVE_B_1_RESULT": "success",
             "TEST_ARCHIVE_C_1_RESULT": "success",
             "TEST_ARCHIVE_D_1_RESULT": "success",
-            "TEST_ARCHIVE_D_2_RESULT": "success",
+            "TEST_ARCHIVE_E_1_RESULT": "success",
         }
         cases = {
             "frontend-only": {},
@@ -1166,28 +1280,6 @@ mod support;
                 result = self._run_aggregate(**env)
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_aggregate_requires_success_from_each_archive_d_partition(self) -> None:
-        successful = {
-            "RUST_REQUIRED": "true",
-            "LINT_RESULT": "success",
-            **{f"BUILD_ARCHIVE_{archive}_RESULT": "success" for archive in "ABCD"},
-            **{f"TEST_ARCHIVE_{archive}_1_RESULT": "success" for archive in "ABCD"},
-            "TEST_ARCHIVE_D_2_RESULT": "success",
-        }
-        accepted = self._run_aggregate(**successful)
-        self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
-        for shard in (1, 2):
-            for state in ("", "failure", "cancelled", "skipped"):
-                with self.subTest(shard=shard, state=state):
-                    result = self._run_aggregate(**{
-                        **successful, f"TEST_ARCHIVE_D_{shard}_RESULT": state,
-                    })
-                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                    self.assertIn("Rust lane expected success", result.stdout)
-        unexpected = self._run_aggregate(TEST_ARCHIVE_D_2_RESULT="success")
-        self.assertNotEqual(unexpected.returncode, 0, unexpected.stdout + unexpected.stderr)
-        self.assertIn("Rust lane expected skipped", unexpected.stdout)
-
     def test_aggregate_rejects_axis_result_mismatches(self) -> None:
         cases = {
             "unexpected-rust-worker": {"LINT_RESULT": "success"},
@@ -1224,6 +1316,91 @@ mod support;
         ):
             with self.subTest(step=step_name):
                 self.assertIn("continue-on-error: true", self._step(step_name, self.preflight))
+
+
+class ReviewOnlyFileInventoryTests(unittest.TestCase):
+    """실제 workflow JS를 실행해 불완전한 파일 목록의 fast-pass를 차단한다."""
+
+    workflows = {
+        "ci": ("ci.yml", False, True),
+        "codeql": ("codeql.yml", False, True),
+        "render": ("render-diff.yml", False, True),
+        "adapter": ("adapter-diff.yml", True, False),
+        "proptest": ("proptest-roundtrip.yml", False, True),
+    }
+
+    def execute_inventory(self, workflow, files, count, *, collector=False):
+        filename, _, _ = self.workflows[workflow]
+        source = (WORKFLOW_PATH.parent / filename).read_text(encoding="utf-8")
+        variable = "files" if collector or workflow in ("adapter", "proptest") else "prFiles"
+        start = source.index(
+            f"const {variable} = await github.paginate(github.rest.pulls.listFiles"
+        )
+        end = source.index("writeInput(" if collector else "const commits =", start)
+        fragment = textwrap.dedent(source[start:end])
+        data = json.dumps({"files": files, "count": count})
+        script = f"""
+          const input = {data};
+          const owner = 'owner', repo = 'repo';
+          const pr = {{number: 1, changed_files: input.count, base: {{sha: 'base'}}}};
+          const context = {{repo: {{owner, repo}}, eventName: 'pull_request',
+            payload: {{pull_request: pr}}}};
+          const github = {{rest: {{pulls: {{listFiles: 'files'}}}},
+            paginate: async () => input.files}};
+          const core = {{info() {{}}}};
+          const isAllowedReviewPath = file => file.filename.startsWith('mydocs/');
+          const isCiExecutionPath = () => false;
+          const isAdapterExecutionPath = () => false;
+          const isProptestExecutionPath = () => false;
+          const hasTrustedReviewReuse = async () => false;
+          let decision = null;
+          const setResult = (value, reason) => {{decision = {{value, reason}};}};
+          async function productionInventory() {{
+            {fragment}
+          }}
+          try {{ await productionInventory();
+            console.log(JSON.stringify({{decision, threw: false}}));
+          }} catch (error) {{
+            console.log(JSON.stringify({{decision, threw: true, message: error.message}}));
+          }}
+        """
+        completed = subprocess.run(
+            ["node", "--input-type=module"], input=script,
+            capture_output=True, text=True, check=True,
+        )
+        return json.loads(completed.stdout)
+
+
+def _add_inventory_case(workflow, case, collector=False):
+    def test(self):
+        incomplete = case in ("truncated", "unknown", "fractional")
+        count = 4142 if case == "truncated" else None if case == "unknown" else 1.5 if case == "fractional" else 2
+        files = [{"filename": f"mydocs/pr/assets/evidence-{i}.png"}
+                 for i in range(3000 if case == "truncated" else 2)]
+        if case == "mixed":
+            files[-1] = {"filename": "src/renderer/layout.rs"}
+        result = self.execute_inventory(workflow, files, count, collector=collector)
+        if collector:
+            self.assertEqual(result["threw"], incomplete)
+        elif incomplete:
+            self.assertEqual(result["decision"], {
+                "value": self.workflows[workflow][1],
+                "reason": "pull-file-list-incomplete",
+            })
+        elif case == "mixed":
+            self.assertIsNone(result["decision"])
+        else:
+            self.assertEqual(result["decision"]["value"], self.workflows[workflow][2])
+    suffix = "collector" if collector else "preflight"
+    setattr(ReviewOnlyFileInventoryTests, f"test_{workflow}_{suffix}_{case}", test)
+
+
+for _workflow in ReviewOnlyFileInventoryTests.workflows:
+    for _case in ("truncated", "unknown", "fractional", "documents", "mixed"):
+        _add_inventory_case(_workflow, _case)
+for _workflow in ("ci", "codeql", "render"):
+    for _case in ("truncated", "unknown", "fractional", "documents"):
+        _add_inventory_case(_workflow, _case, collector=True)
 
 
 if __name__ == "__main__":

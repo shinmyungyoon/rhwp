@@ -15,8 +15,9 @@ use crate::model::shape::{common_obj_offsets, ShapeObject};
 /// 밴드는 **위치·크기·기준·정렬·어울림 종류·바깥 여백**이 함께 정하므로 전부 넣는다.
 /// 글자처럼 취급(`treat_as_char`)은 밴드를 만들지 않지만, 그 토글 자체가 밴드의
 /// 유무를 바꾸므로 포함한다.
+/// [#8399] 어울림 도형도 같은 밴드를 만든다 — 도형 속성 편집이 같은 지문을 쓴다.
 #[derive(PartialEq, Eq)]
-struct PictureBandGeometry {
+pub(super) struct PictureBandGeometry {
     horizontal_offset: i32,
     vertical_offset: i32,
     width: u32,
@@ -25,12 +26,14 @@ struct PictureBandGeometry {
     vert_rel_to: u8,
     horz_align: u8,
     vert_align: u8,
-    treat_as_char: bool,
+    pub(super) treat_as_char: bool,
     text_wrap: u8,
     margin: (i16, i16, i16, i16),
 }
 
-fn picture_band_geometry(common: &crate::model::shape::CommonObjAttr) -> PictureBandGeometry {
+pub(super) fn picture_band_geometry(
+    common: &crate::model::shape::CommonObjAttr,
+) -> PictureBandGeometry {
     PictureBandGeometry {
         horizontal_offset: common.horizontal_offset as i32,
         vertical_offset: common.vertical_offset as i32,
@@ -442,7 +445,7 @@ impl DocumentCore {
                 "\"vertOffset\":{},\"horzOffset\":{},",
                 "\"textWrap\":\"{}\",\"restrictInPage\":{},\"allowOverlap\":{},\"sizeProtect\":{},",
                 "\"brightness\":{},\"contrast\":{},\"effect\":\"{}\",\"transparency\":{},",
-                "\"description\":\"{}\",",
+                "\"description\":\"{}\",\"locked\":{},",
                 // 회전/대칭
                 "\"rotationAngle\":{},\"horzFlip\":{},\"vertFlip\":{},",
                 // 원본 크기
@@ -469,6 +472,7 @@ impl DocumentCore {
             effect,
             pic.image_attr.clamped_transparency(),
             desc_escaped,
+            pic.is_locked(),
             // 회전/대칭
             sa.rotation_angle, sa.horz_flip, sa.vert_flip,
             // 원본 크기
@@ -509,6 +513,12 @@ impl DocumentCore {
         control_idx: usize,
         props_json: &str,
     ) -> Result<String, HwpError> {
+        let stored_end_before = self
+            .document
+            .sections
+            .get(section_idx)
+            .and_then(|section| section.paragraphs.get(parent_para_idx))
+            .and_then(crate::renderer::composer::paragraph_flow_end);
         // JSON 파싱 (serde_json 사용 대신 수동 파싱 — 기존 패턴)
         // [Task #825] 픽쳐 속성 mutation 은 helper 로 분리 (머리말/꼬리말 path 와 공유).
         // [Issue #6204] 개체의 **배제 밴드 기하**를 변경 전에 찍어 둔다. 위치·크기가
@@ -517,8 +527,17 @@ impl DocumentCore {
         let band_geometry_before = self
             .resolve_picture_control_ref(section_idx, parent_para_idx, control_idx)
             .ok()
-            .map(|pic| picture_band_geometry(&pic.common));
+            .map(|pic| {
+                (
+                    picture_band_geometry(&pic.common),
+                    pic.common
+                        .treat_as_char
+                        .then(|| crate::renderer::composer::inline_picture_occupied_size_hu(pic)),
+                )
+            });
 
+        let caption_styles = self.resolve_render_styles();
+        let (dpi, hwp3_layout) = (self.dpi, self.document.layout_profile().hwp3_layout());
         let (
             caption_created,
             caption_removed,
@@ -530,7 +549,15 @@ impl DocumentCore {
             // [Task #1151 v2] tac false→true migration 검출용 snapshot.
             let was_tac = pic.common.treat_as_char;
             let had_caption = pic.caption.is_some();
+            let caption_width_before = picture_caption_text_width(pic);
             let caption_created = Self::apply_picture_props_inner(pic, props_json);
+            reflow_picture_caption_if_width_changed(
+                pic,
+                caption_width_before,
+                &caption_styles,
+                dpi,
+                hwp3_layout,
+            );
             let now_tac = pic.common.treat_as_char;
             // tac 토글이 enum 에만 반영되고 packed attr 이 낡으면 직렬화가 옛 앵커를
             // 되살린다 — 여기서 즉시 동기화 (migrate 경로는 rel_to 갱신 후 재동기화).
@@ -545,10 +572,12 @@ impl DocumentCore {
 
         // [Task #1151 v2] floating → inline migration (H1 정합, samples/tac-verify/).
         // 한컴 산출물 Scenario A~D 분석: tac false→true 시 picture 의 control 위치는
-        // 불변이고, 4 필드만 갱신 (treat_as_char / h/v_rel_to=Para / h/v_offset=0 /
-        // parent line_segs[0]). text/char_offsets/paragraph 수 변화 없음.
-        let mut reflow_text_para_after_floating = false;
+        // 불변이다. 텍스트 없는 문단의 첫 줄은 그림 높이를 따르고, 혼합 줄은
+        // 실제 소속 프레임에서 재조판한다. text/char_offsets/paragraph 수는 보존한다.
+        let mut reflowed_body_end = None;
         if should_migrate_to_inline || should_migrate_to_floating {
+            let styles = self.resolve_render_styles();
+            let width = self.picture_host_width(section_idx, Some(parent_para_idx))?;
             let section = self.document.sections.get_mut(section_idx).ok_or_else(|| {
                 HwpError::RenderError(format!("구역 인덱스 {} 범위 초과", section_idx))
             })?;
@@ -575,63 +604,37 @@ impl DocumentCore {
                     HwpError::RenderError(format!("문단 인덱스 {} 범위 초과", parent_para_idx))
                 })?
             };
+            let style = styles.para_styles.get(para.para_shape_id as usize);
+            let frame = if parent_para_idx < body_len {
+                crate::renderer::composer::ParagraphBox::body_for_style(width, style, self.dpi)
+            } else {
+                crate::renderer::composer::ParagraphBox::content_for_style(width, style, self.dpi)
+            };
+            let stored_end = crate::renderer::composer::paragraph_flow_end(para);
+            let has_text = !para.text.is_empty();
             if should_migrate_to_inline {
-                let crate::model::paragraph::Paragraph {
-                    line_segs,
-                    controls,
-                    ..
-                } = &mut *para;
-                match controls.get_mut(control_idx) {
-                    Some(Control::Picture(pic_box)) => {
-                        Self::migrate_picture_floating_to_inline(line_segs, pic_box.as_mut());
-                    }
-                    Some(Control::Shape(shape)) => {
-                        if let ShapeObject::Picture(pic) = shape.as_mut() {
-                            Self::migrate_picture_floating_to_inline(line_segs, pic);
-                        }
-                    }
-                    _ => {}
-                }
+                Self::migrate_picture_floating_to_inline(
+                    para,
+                    control_idx,
+                    frame,
+                    &styles,
+                    self.dpi,
+                );
             } else if para.text.is_empty() && para.char_offsets.is_empty() {
                 Self::migrate_empty_picture_para_inline_to_floating(para);
-            } else if !para.text.is_empty() && parent_para_idx < body_len {
-                // 텍스트가 있는 문단: false→true 마이그레이션이 line_segs[0] 를
-                // 그림 높이로 키워 놓았으므로, 그림이 inline 흐름에서 빠지는 시점에
-                // 남은 인라인 콘텐츠 기준으로 재계산해야 한다. 그림 삭제 경로
-                // (reflow_paragraph_line_segs_after_control_delete) 와 동일한 원리.
-                // paragraph &mut borrow 가 끝난 뒤 reflow_paragraph 로 수행.
-                // 텍스트 없이 컨트롤 문자만 있는 문단(표 문단 등)은 기존 동작 유지.
-                reflow_text_para_after_floating = true;
+            } else if has_text {
+                super::picture_inline_migration::reflow_text_host(para, frame, &styles, self.dpi);
+            }
+            if has_text && parent_para_idx < body_len {
+                reflowed_body_end = Some(stored_end);
             }
         }
-        if reflow_text_para_after_floating {
-            // [Task #2299] 리셋 판별용 — reflow 이전 저장 흐름 end 캡처.
-            let stored_end_for_reset = crate::renderer::composer::paragraph_flow_end(
-                &self.document.sections[section_idx].paragraphs[parent_para_idx],
-            );
-            self.reflow_paragraph(section_idx, parent_para_idx);
-            let doc_hwp3_layout = self.document.layout_profile().hwp3_layout();
-            crate::renderer::composer::recalculate_section_vpos(
-                &mut self.document.sections[section_idx].paragraphs,
-                parent_para_idx,
-                None,
-                stored_end_for_reset,
-                &self.styles,
-                self.dpi,
-                doc_hwp3_layout,
-            );
+        if let Some(stored_end) = reflowed_body_end {
+            self.finish_body_inline_object_reflow(section_idx, parent_para_idx, stored_end);
         }
-        // 캡션 생성/삭제 시 AutoNumber 재할당. 생성 path 는 문단 placeholder 도 보강한다.
+        // 캡션 생성/삭제 시 자동번호를 재할당한다.
         if caption_created || caption_removed {
             crate::parser::assign_auto_numbers(&mut self.document);
-        }
-        if caption_created {
-            let pic_mut =
-                self.resolve_picture_control_mut(section_idx, parent_para_idx, control_idx)?;
-            let para = &mut pic_mut.caption.as_mut().unwrap().paragraphs[0];
-            para.text = "그림  ".to_string();
-            para.char_offsets = vec![0, 1, 2, 11];
-            para.char_count = 13;
         }
         // [Issue #6204] 배제 밴드 기하가 바뀌었으면 그 밴드에 되감긴 문단들의 저장
         // `LINE_SEG` 를 새 위치 기준으로 다시 새긴다.
@@ -648,11 +651,37 @@ impl DocumentCore {
         let band_geometry_after = self
             .resolve_picture_control_ref(section_idx, parent_para_idx, control_idx)
             .ok()
-            .map(|pic| picture_band_geometry(&pic.common));
+            .map(|pic| {
+                (
+                    picture_band_geometry(&pic.common),
+                    pic.common
+                        .treat_as_char
+                        .then(|| crate::renderer::composer::inline_picture_occupied_size_hu(pic)),
+                )
+            });
         if band_geometry_before != band_geometry_after {
             // 재투영 실패는 이 편집의 실패가 아니다 — 밴드를 만들 수 없는 형상이면
             // 종전대로 recompose 에 맡긴다.
             let _ = self.apply_body_edit_through_picture_band(section_idx, parent_para_idx, |_| {});
+            // TAC 개체의 크기·바깥 여백 편집도 저장 줄을 다시 발행해야 한다.
+            // 화면만 recompose하면 이전 줄 높이가 저장되어 재열기와 Print가 갈린다.
+            if parent_para_idx < self.document.sections[section_idx].paragraphs.len()
+                && self
+                    .resolve_picture_control_ref(section_idx, parent_para_idx, control_idx)
+                    .is_ok_and(|picture| picture.common.treat_as_char)
+            {
+                self.reflow_paragraph(section_idx, parent_para_idx);
+                let hwp3_layout = self.document.layout_profile().hwp3_layout();
+                crate::renderer::composer::recalculate_section_vpos(
+                    &mut self.document.sections[section_idx].paragraphs,
+                    parent_para_idx,
+                    None,
+                    stored_end_before,
+                    &self.styles,
+                    self.dpi,
+                    hwp3_layout,
+                );
+            }
         }
 
         // 리플로우
@@ -689,8 +718,7 @@ impl DocumentCore {
     /// [Task #825] 머리말/꼬리말 안 그림 속성 변경.
     /// path: section[si].paragraphs[outer_para].controls[outer_ctrl] = Header/Footer
     ///       → .paragraphs[inner_para].controls[inner_ctrl] = Picture
-    /// 캡션 신규 생성은 본 함수에서 미지원 (현 dialog UI 가 머리말 picture 캡션
-    /// 변경을 노출하지 않음). caption_created 검출 시 NotSupported 에러.
+    /// 캡션을 새로 달면 본문 setter처럼 자동 번호를 다시 매긴다.
     pub fn set_header_footer_picture_properties_native(
         &mut self,
         section_idx: usize,
@@ -700,6 +728,9 @@ impl DocumentCore {
         inner_control_idx: usize,
         props_json: &str,
     ) -> Result<String, HwpError> {
+        let styles = self.resolve_render_styles();
+        let hwp3_layout = self.document.layout_profile().hwp3_layout();
+        let width = self.picture_host_width(section_idx, None)?;
         let caption_created;
         {
             let section = self.document.sections.get_mut(section_idx).ok_or_else(|| {
@@ -751,86 +782,67 @@ impl DocumentCore {
             // 한다. 머리말/꼬리말 경로는 이 마이그레이션이 누락되어 있었음 — tac on 시
             // 그림 높이가 줄 높이에 반영되지 않아 렌더 시 그림이 겹치거나 잘림.
             let was_tac = pic.common.treat_as_char;
+            let old_inline_size =
+                was_tac.then(|| crate::renderer::composer::inline_picture_occupied_size_hu(pic));
+            let caption_width_before = picture_caption_text_width(pic);
             caption_created = Self::apply_picture_props_inner(pic, props_json);
+            reflow_picture_caption_if_width_changed(
+                pic,
+                caption_width_before,
+                &styles,
+                self.dpi,
+                hwp3_layout,
+            );
             let now_tac = pic.common.treat_as_char;
+            let changed_inline_size = now_tac
+                && old_inline_size.is_some_and(|old| {
+                    old != crate::renderer::composer::inline_picture_occupied_size_hu(pic)
+                });
             // 본문 setter 와 같은 이유로 여기서도 packed attr 을 동기화한다 —
             // 머리말/꼬리말 경로도 같은 tac 토글 마이그레이션을 수행한다 (Issue #3781).
             crate::serializer::control::sync_anchor_bits(&mut pic.common);
+            let frame = crate::renderer::composer::ParagraphBox::content_for_style(
+                width,
+                styles.para_styles.get(inner_para.para_shape_id as usize),
+                self.dpi,
+            );
             if !was_tac && now_tac {
-                if let crate::model::control::Control::Picture(pic_box) =
-                    &mut inner_para.controls[inner_control_idx]
-                {
-                    Self::migrate_picture_floating_to_inline(
-                        &mut inner_para.line_segs,
-                        pic_box.as_mut(),
+                Self::migrate_picture_floating_to_inline(
+                    inner_para,
+                    inner_control_idx,
+                    frame,
+                    &styles,
+                    self.dpi,
+                );
+            } else if was_tac && !now_tac {
+                if inner_para.text.is_empty() {
+                    Self::migrate_empty_picture_para_inline_to_floating(inner_para);
+                } else {
+                    super::picture_inline_migration::reflow_text_host(
+                        inner_para, frame, &styles, self.dpi,
                     );
                 }
-            } else if was_tac && !now_tac {
-                Self::migrate_empty_picture_para_inline_to_floating(inner_para);
+            } else if changed_inline_size {
+                super::picture_inline_migration::reflow_text_host(
+                    inner_para, frame, &styles, self.dpi,
+                );
             }
         }
+        // 한컴 12.30처럼 머리말·꼬리말 그림에도 캡션을 새로 단다. 본문 setter처럼 자동 번호를 다시 매긴다.
         if caption_created {
-            return Err(HwpError::RenderError(
-                "머리말/꼬리말 그림에 캡션 신규 생성은 본 버전에서 지원하지 않습니다".to_string(),
-            ));
+            crate::parser::assign_auto_numbers(&mut self.document);
         }
         let section = &mut self.document.sections[section_idx];
         section.raw_stream = None;
         self.recompose_section(section_idx);
         self.paginate_if_needed();
+        self.invalidate_page_tree_cache();
         self.event_log.push(DocumentEvent::PictureResized {
             section: section_idx,
             para: outer_para_idx,
             ctrl: outer_control_idx,
         });
         Ok("{\"ok\":true}".to_string())
-    }
-    /// [Task #1151 v2] Floating picture → inline 마이그레이션 (H1 정합).
-    ///
-    /// 한컴 2022 산출물 (`samples/tac-verify/scenario-{a,b,c,d}-after.hwp`) 분석
-    /// 결과: floating picture 의 `treat_as_char` 가 false→true 로 토글될 때
-    /// 한컴은 다음만 갱신한다 (자세한 분석: `mydocs/tech/investigations/issue-1151/hancom_picture_tac_toggle.md`).
-    ///
-    /// Picture 자체: `horz_rel_to = Para`, `vert_rel_to = Para`,
-    /// `horizontal_offset = 0`, `vertical_offset = 0`. (`treat_as_char = true` 와 attr
-    /// 비트는 `apply_picture_props_inner` 가 이미 처리.)
-    ///
-    /// Parent paragraph 의 `line_segs[0]`: `line_height = picture.common.height`,
-    /// `text_height = picture.common.height`, `baseline_distance = round(line_height × 0.85)`.
-    /// 비율 0.85 는 한컴 산출물 4 시나리오 (5331/16038/4847/19019) 모두 정확 관찰.
-    /// `line_segs` 가 비어있으면 신설 (line_spacing=600 기본).
-    ///
-    /// 변경 없음: paragraph.text / char_offsets / char_shapes / paragraph 수, picture
-    /// control 의 paragraph 위치 (sentinel char 추가하지 않음, 셀 안 이동 / 새 paragraph
-    /// 분리 모두 없음 — H1 정합).
-    pub(crate) fn migrate_picture_floating_to_inline(
-        line_segs: &mut Vec<crate::model::paragraph::LineSeg>,
-        pic: &mut crate::model::image::Picture,
-    ) {
-        use crate::model::shape::{HorzRelTo, VertRelTo};
-        pic.common.horz_rel_to = HorzRelTo::Para;
-        pic.common.vert_rel_to = VertRelTo::Para;
-        pic.common.horizontal_offset = 0;
-        pic.common.vertical_offset = 0;
-        // stale packed attr 동기화 — 없으면 바이너리 왕복에서 Paper 앵커 부활
-        // (treatAsChar=1 + PAPER 모순 → 한글 렌더 깨짐, Issue #3781 실측).
-        crate::serializer::control::sync_anchor_bits(&mut pic.common);
-
-        let picture_height_hu = pic.common.height as i32;
-        let baseline = (picture_height_hu as f64 * 0.85).round() as i32;
-        if let Some(seg) = line_segs.first_mut() {
-            seg.line_height = picture_height_hu;
-            seg.text_height = picture_height_hu;
-            seg.baseline_distance = baseline;
-        } else {
-            line_segs.push(crate::model::paragraph::LineSeg {
-                line_height: picture_height_hu,
-                text_height: picture_height_hu,
-                baseline_distance: baseline,
-                line_spacing: 600,
-                ..Default::default()
-            });
-        }
     }
     /// TAC 그림을 자리차지 개체로 되돌릴 때, 텍스트 없는 그림 전용 문단의
     /// LINE_SEG를 남은 TAC 개체 수에 맞춰 재구성한다.
@@ -1041,6 +1053,9 @@ impl DocumentCore {
                 "Left" => crate::model::shape::HorzAlign::Left,
                 "Center" => crate::model::shape::HorzAlign::Center,
                 "Right" => crate::model::shape::HorzAlign::Right,
+                // 한/글 가로 정렬 안쪽·바깥쪽(맞쪽이 아니면 왼쪽·오른쪽과 같다)
+                "Inside" => crate::model::shape::HorzAlign::Inside,
+                "Outside" => crate::model::shape::HorzAlign::Outside,
                 _ => pic.common.horz_align,
             };
         }
@@ -1151,12 +1166,15 @@ impl DocumentCore {
         // src/serializer/control.rs 의 rendering 블록).
         if Self::picture_transform_fingerprint(pic) != transform_before {
             pic.shape_attr.raw_rendering.clear();
-            pic.shape_attr.render_tx = pic.shape_attr.offset_x as f64;
-            pic.shape_attr.render_ty = pic.shape_attr.offset_y as f64;
-            pic.shape_attr.render_sx = 1.0;
-            pic.shape_attr.render_sy = 1.0;
-            pic.shape_attr.render_b = 0.0;
-            pic.shape_attr.render_c = 0.0;
+            // 회전 없는 저장 경로는 이 명시적 행렬을 소비한다. 플래그만 바꾸면
+            // 한컴은 반전 전 그림을 출력하므로 원본 사각형 안의 반전도 기록한다.
+            let [sx, b, tx, c, sy, ty] = pic.shape_attr.local_reflection_matrix();
+            pic.shape_attr.render_tx = pic.shape_attr.offset_x as f64 + tx;
+            pic.shape_attr.render_ty = pic.shape_attr.offset_y as f64 + ty;
+            pic.shape_attr.render_sx = sx;
+            pic.shape_attr.render_sy = sy;
+            pic.shape_attr.render_b = b;
+            pic.shape_attr.render_c = c;
         }
 
         // 자르기: HWP 내부 crop은 원본 이미지의 source rect 좌표이고,
@@ -1240,16 +1258,13 @@ impl DocumentCore {
                         number_type: crate::model::control::AutoNumberType::Picture,
                         ..Default::default()
                     };
-                    cap.paragraphs
-                        .push(crate::model::paragraph::Paragraph::default());
+                    cap.paragraphs.push(
+                        crate::model::paragraph::Paragraph::new_auto_number_caption("그림 ", an),
+                    );
                     // 캡션 텍스트 최대 폭 = 개체 폭
                     cap.max_width = pic.common.width;
                     pic.caption = Some(cap);
                     caption_created = true;
-                    // 번호 할당을 위해 컨트롤을 임시로 캡션에 추가
-                    pic.caption.as_mut().unwrap().paragraphs[0]
-                        .controls
-                        .push(crate::model::control::Control::AutoNumber(an));
                     // attr bit 29: 캡션 존재 플래그 (한컴 호환성)
                     pic.common.attr |= 1 << 29;
                 }
@@ -1286,6 +1301,166 @@ impl DocumentCore {
 
         caption_created
     }
+    /// 띄운 그림(글자처럼 취급 아님)을 다른 문단·셀 문단으로 옮겨 붙이고 위치를 새로 정한다.
+    ///
+    /// 개체를 끌어 다른 쪽에 놓으면 한컴은 개체의 조판 부호(앵커)를 놓은 자리의 문단으로
+    /// 옮긴다. 앵커가 원래 쪽에 남으면 개체는 원래 쪽 기준으로 그려져 쪽 밖으로 잘린다.
+    /// 그림 데이터(BinData)는 그대로 두고 컨트롤만 옮긴다. 셀 경로가 비면 본문 문단이다.
+    /// 오프셋은 그림의 기존 위치 기준(가로·세로)에 대한 HWPUNIT 값이다. 표 칸 문단으로 옮기면
+    /// 기준을 세로 문단·가로 단으로 바꾸고 본문 영역 제한을 켠다(한컴 칸 그림 저장 형태). 이때
+    /// 오프셋은 그 칸 문단 기준으로 해석되므로, 호출자는 옮긴 뒤 실제 배치와의 차이를 보정한다.
+    #[allow(clippy::too_many_arguments)]
+    pub fn relocate_floating_picture_native(
+        &mut self,
+        src_section: usize,
+        src_para: usize,
+        src_cell_path: &[(usize, usize, usize)],
+        src_control: usize,
+        dst_section: usize,
+        dst_para: usize,
+        dst_char_offset: usize,
+        dst_cell_path: &[(usize, usize, usize)],
+        horz_offset: i32,
+        vert_offset: i32,
+    ) -> Result<String, HwpError> {
+        if dst_section >= self.document.sections.len() {
+            return Err(HwpError::RenderError(format!(
+                "구역 인덱스 {} 범위 초과",
+                dst_section
+            )));
+        }
+        // 옮기기 전에 도착 문단이 있는지 확인해, 실패하면 문서를 바꾸지 않는다.
+        Self::resolve_cell_paragraph_mut(
+            &mut self.document.sections[dst_section],
+            dst_para,
+            dst_cell_path,
+        )?;
+        // 도착 컨테이너의 종류도 제거 전에 검증한다. 그림 캡션 등 지원하지 않는
+        // 경로를 나중에 거절하면 원본 그림만 먼저 사라질 수 있다.
+        let into_table_cell = !dst_cell_path.is_empty()
+            && !Self::cell_path_terminates_at_textbox(
+                &self.document.sections[dst_section],
+                dst_para,
+                dst_cell_path,
+            )?;
+        let picture = {
+            let section = self.document.sections.get_mut(src_section).ok_or_else(|| {
+                HwpError::RenderError(format!("구역 인덱스 {} 범위 초과", src_section))
+            })?;
+            let para = Self::resolve_cell_paragraph_mut(section, src_para, src_cell_path)?;
+            match para.controls.get(src_control) {
+                Some(Control::Picture(pic)) if !pic.common.treat_as_char => {}
+                Some(Control::Picture(_)) => {
+                    return Err(HwpError::RenderError(
+                        "글자처럼 취급하는 그림은 옮겨 붙일 수 없습니다".to_string(),
+                    ))
+                }
+                _ => {
+                    return Err(HwpError::RenderError(
+                        "지정된 컨트롤이 그림이 아닙니다".to_string(),
+                    ))
+                }
+            }
+            let removed = para.remove_control(src_control);
+            Self::reflow_paragraph_line_segs_after_control_delete(para, &self.styles, self.dpi);
+            section.raw_stream = None;
+            removed
+        };
+        if src_cell_path.is_empty() {
+            if let Some(active) = self.active_field.as_mut() {
+                if active.section_idx == src_section
+                    && active.para_idx == src_para
+                    && active.cell_path.is_none()
+                    && active.control_idx > src_control
+                {
+                    active.control_idx -= 1;
+                }
+            }
+        }
+        let dst_path = if dst_section == src_section && dst_para == src_para {
+            Self::path_after_control_removal(src_cell_path, src_control, dst_cell_path)
+        } else {
+            dst_cell_path.to_vec()
+        };
+        let mut picture = picture;
+        if let Control::Picture(pic) = &mut picture {
+            pic.common.horizontal_offset = horz_offset as u32;
+            pic.common.vertical_offset = vert_offset as u32;
+            if into_table_cell {
+                // 표 칸 문단 안 그림은 한컴 저장본처럼 세로 문단·가로 단 기준에 본문 영역 제한(bit 13)을
+                // 켠다. 종이 기준이나 제한 없음이면 한컴은 칸이 아니라 바깥 문단·종이 기준으로 그린다.
+                let common = &mut pic.common;
+                common.vert_rel_to = crate::model::shape::VertRelTo::Para;
+                common.horz_rel_to = crate::model::shape::HorzRelTo::Column;
+                common.flow_with_text = true;
+                common.attr =
+                    (common.attr & !((0x3 << 3) | (0x3 << 8))) | (2 << 3) | (2 << 8) | (1 << 13);
+            }
+        }
+        let new_ctrl_idx = {
+            let section = &mut self.document.sections[dst_section];
+            section.raw_stream = None;
+            let target = Self::resolve_cell_paragraph_mut(section, dst_para, &dst_path)?;
+            let new_ctrl_idx = Self::control_insert_index(target, dst_char_offset);
+            target.align_ctrl_data_records();
+            target.controls.insert(new_ctrl_idx, picture);
+            target.ctrl_data_records.insert(new_ctrl_idx, None);
+            target.shift_for_inline_control_insert(new_ctrl_idx, dst_char_offset);
+            target.control_mask |= 0x00000800;
+            new_ctrl_idx
+        };
+        if let Some(&(table_idx, _, _)) = src_cell_path.first() {
+            self.mark_cell_control_dirty(src_section, src_para, table_idx);
+        }
+        if let Some(&(table_idx, _, _)) = dst_path.first() {
+            self.mark_cell_control_dirty(dst_section, dst_para, table_idx);
+        }
+        for section_idx in [src_section, dst_section] {
+            self.mark_section_dirty(section_idx);
+            self.recompose_section(section_idx);
+        }
+        self.paginate_if_needed();
+        self.invalidate_page_tree_cache();
+        self.event_log.push(DocumentEvent::PictureDeleted {
+            section: src_section,
+            para: src_para,
+            ctrl: src_control,
+        });
+        self.event_log.push(DocumentEvent::PictureInserted {
+            section: dst_section,
+            para: dst_para,
+        });
+        // 소비자는 삭제 전 hit-test 경로를 재사용하지 않고 실제 도착 소유 경로를 쓴다.
+        let cell_path: Vec<_> = dst_path
+            .iter()
+            .map(|&(control, cell, para)| {
+                serde_json::json!({
+                    "controlIndex": control, "cellIndex": cell, "cellParaIndex": para
+                })
+            })
+            .collect();
+        Ok(serde_json::json!({
+            "ok": true, "sec": dst_section, "paraIdx": dst_para,
+            "controlIdx": new_ctrl_idx, "cellPath": cell_path
+        })
+        .to_string())
+    }
+
+    /// 같은 본문 문단 아래에서 `src_path` 문단의 `removed` 번 컨트롤이 빠진 뒤의 `dst_path`.
+    /// 도착 경로가 그 문단의 뒤쪽 컨트롤(표)을 거치면 번호가 하나 당겨진다.
+    fn path_after_control_removal(
+        src_path: &[(usize, usize, usize)],
+        removed: usize,
+        dst_path: &[(usize, usize, usize)],
+    ) -> Vec<(usize, usize, usize)> {
+        let mut path = dst_path.to_vec();
+        let depth = src_path.len();
+        if path.len() > depth && path[..depth] == *src_path && path[depth].0 > removed {
+            path[depth].0 -= 1;
+        }
+        path
+    }
+
     /// 그림 컨트롤을 문단에서 삭제한다 (네이티브).
     pub fn delete_picture_control_native(
         &mut self,
@@ -1323,66 +1498,8 @@ impl DocumentCore {
             ));
         }
 
-        // 컨트롤이 차지하는 갭의 시작 위치를 찾아 char_offsets 조정
-        let text_chars: Vec<char> = para.text.chars().collect();
-        let mut ci = 0usize;
-        let mut prev_end: u32 = 0;
-        let mut gap_start: Option<u32> = None;
-        'outer: for i in 0..text_chars.len() {
-            let offset = if i < para.char_offsets.len() {
-                para.char_offsets[i]
-            } else {
-                prev_end
-            };
-            while prev_end + 8 <= offset && ci < para.controls.len() {
-                if ci == control_idx {
-                    gap_start = Some(prev_end);
-                    break 'outer;
-                }
-                ci += 1;
-                prev_end += 8;
-            }
-            let char_size: u32 = if text_chars[i] == '\t' {
-                8
-            } else if text_chars[i].len_utf16() == 2 {
-                2
-            } else {
-                1
-            };
-            prev_end = offset + char_size;
-        }
-        if gap_start.is_none() {
-            while ci < para.controls.len() {
-                if ci == control_idx {
-                    gap_start = Some(prev_end);
-                    break;
-                }
-                ci += 1;
-                prev_end += 8;
-            }
-        }
-
-        // char_offsets 조정
-        if let Some(gs) = gap_start {
-            let threshold = gs + 8;
-            for offset in para.char_offsets.iter_mut() {
-                if *offset >= threshold {
-                    *offset -= 8;
-                }
-            }
-        }
-
-        // 컨트롤 및 ctrl_data_record 제거
-        para.controls.remove(control_idx);
-        if control_idx < para.ctrl_data_records.len() {
-            para.ctrl_data_records.remove(control_idx);
-        }
-        // 컨트롤 배열이 줄어도 뒤 누름틀의 범위는 같은 필드를 가리켜야 한다.
-        for range in &mut para.field_ranges {
-            if range.control_idx > control_idx {
-                range.control_idx -= 1;
-            }
-        }
+        para.remove_control(control_idx);
+        // 컨트롤 배열이 줄어도 활성 누름틀은 같은 필드를 가리켜야 한다.
         if let Some(active) = self.active_field.as_mut() {
             if active.section_idx == section_idx
                 && active.para_idx == parent_para_idx
@@ -1391,11 +1508,6 @@ impl DocumentCore {
             {
                 active.control_idx -= 1;
             }
-        }
-
-        // char_count 갱신
-        if para.char_count >= 8 {
-            para.char_count -= 8;
         }
 
         // line_segs 재계산: 그림 높이가 반영된 line_segs를 텍스트 기반으로 리셋
@@ -1421,33 +1533,11 @@ impl DocumentCore {
     /// 기존 이미지와 스트림 이름이 충돌해 저장 시 이미지가 뒤바뀌거나
     /// 소실된다. (insert_picture_native 와 그림 지정이 규칙 공유.)
     pub(crate) fn register_embedded_bin_data(&mut self, image_data: &[u8], extension: &str) -> u16 {
-        use crate::model::bin_data::{
-            BinData, BinDataCompression, BinDataContent, BinDataStatus, BinDataType,
-        };
-        let position_id = self.document.bin_data_content.len() as u16 + 1;
-        let storage_id = self.document.next_bin_data_storage_id();
-        self.document.bin_data_content.push(BinDataContent {
-            id: storage_id,
-            data: crate::model::bin_data::BinDataBytes::from_shared(image_data.to_vec()),
-            extension: extension.to_string(),
-        });
-        // attr: bits 0-3=1(Embedding), bits 4-5=0(Default), bits 8-9=1(Success)
-        let bin_attr: u16 = 0x0101;
-        self.document.doc_info.bin_data_list.push(BinData {
-            raw_data: None,
-            attr: bin_attr,
-            data_type: BinDataType::Embedding,
-            compression: BinDataCompression::Default,
-            status: BinDataStatus::Success,
-            abs_path: None,
-            rel_path: None,
-            storage_id,
-            extension: Some(extension.to_string()),
-        });
-        self.document.doc_info.raw_stream = None; // DocInfo 재직렬화
-                                                  // [#3315] 여기서 bin_data_epoch 를 올리지 않는다 — 새 id 를 덧붙일 뿐 기존
-                                                  // id→바이트는 그대로다. 올리면 무관한 그림의 소비자 캐시까지 함께 버려진다.
-        position_id
+        crate::model::bin_data::register_embedded_bin_data(
+            &mut self.document,
+            image_data,
+            extension,
+        )
     }
 
     /// [Task #2230] 기존 Picture 컨트롤에 이미지를 지정한다 — 그림 미지정
@@ -1516,12 +1606,7 @@ impl DocumentCore {
             };
             pic.image_attr.bin_data_id = position_id;
             pic.image_attr.external_path = None;
-            pic.crop = crate::model::image::CropInfo {
-                left: 0,
-                top: 0,
-                right: (natural_width_px * 75) as i32,
-                bottom: (natural_height_px * 75) as i32,
-            };
+            pic.set_replacement_size(natural_width_px * 75, natural_height_px * 75);
         }
 
         let section = &mut self.document.sections[section_idx];
@@ -1595,9 +1680,91 @@ impl DocumentCore {
         paper_offset_x_hu: Option<i32>,
         paper_offset_y_hu: Option<i32>,
     ) -> Result<String, HwpError> {
-        use crate::model::image::{CropInfo, ImageAttr, ImageEffect, Picture};
+        self.insert_picture_native_anchored(
+            section_idx,
+            para_idx,
+            char_offset,
+            cell_path,
+            image_data,
+            width,
+            height,
+            natural_width_px,
+            natural_height_px,
+            extension,
+            description,
+            paper_offset_x_hu,
+            paper_offset_y_hu,
+            false,
+        )
+    }
+
+    /// 표 셀 경로의 그림을 **그 셀 문단 안**에 넣는다 (`cell_path` 필수).
+    ///
+    /// [`Self::insert_picture_native`] 의 셀 분기는 그림을 표를 가진 본문 문단에 띄운다(#1151).
+    /// 한컴에서 셀 안 커서로 서명·도장을 넣고 저장한 문서는 그림을 셀 문단의 컨트롤로 담는다
+    /// (가로 기준 단, 세로 기준 문단). 그렇게 넣어야 행 높이·표 이동·쪽 나눔에서 그림이 셀과
+    /// 함께 움직인다. 오프셋은 단·문단 기준(HWPUNIT, 음수 허용)이며 `None` 이면 0 이다.
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_picture_in_cell_native(
+        &mut self,
+        section_idx: usize,
+        para_idx: usize,
+        char_offset: usize,
+        cell_path: &[(usize, usize, usize)],
+        image_data: &[u8],
+        width: u32,
+        height: u32,
+        natural_width_px: u32,
+        natural_height_px: u32,
+        extension: &str,
+        description: &str,
+        offset_x_hu: Option<i32>,
+        offset_y_hu: Option<i32>,
+    ) -> Result<String, HwpError> {
+        if cell_path.is_empty() {
+            return Err(HwpError::RenderError(
+                "셀 안 그림 넣기에는 셀 경로가 필요합니다".to_string(),
+            ));
+        }
+        self.insert_picture_native_anchored(
+            section_idx,
+            para_idx,
+            char_offset,
+            cell_path,
+            image_data,
+            width,
+            height,
+            natural_width_px,
+            natural_height_px,
+            extension,
+            description,
+            offset_x_hu,
+            offset_y_hu,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert_picture_native_anchored(
+        &mut self,
+        section_idx: usize,
+        para_idx: usize,
+        char_offset: usize,
+        cell_path: &[(usize, usize, usize)],
+        image_data: &[u8],
+        width: u32,
+        height: u32,
+        natural_width_px: u32,
+        natural_height_px: u32,
+        extension: &str,
+        description: &str,
+        paper_offset_x_hu: Option<i32>,
+        paper_offset_y_hu: Option<i32>,
+        anchor_in_cell: bool,
+    ) -> Result<String, HwpError> {
+        use crate::model::image::Picture;
         use crate::model::paragraph::{CharShapeRef, LineSeg};
-        use crate::model::shape::{CommonObjAttr, HorzRelTo, ShapeComponentAttr, VertRelTo};
+        use crate::model::shape::{CommonObjAttr, HorzRelTo, VertRelTo};
         // 유효성 검사
         if section_idx >= self.document.sections.len() {
             return Err(HwpError::RenderError(format!(
@@ -1634,63 +1801,32 @@ impl DocumentCore {
             false
         };
 
+        // 셀 자체가 있어도 마지막 문단 번호는 잘못될 수 있다. BinData 등록 전에
+        // 실제 삽입 문단까지 검증해 실패한 요청이 문서 자원을 남기지 않게 한다.
+        if cell_path_is_textbox || anchor_in_cell {
+            self.resolve_paragraph_by_path(section_idx, para_idx, cell_path)?;
+        }
+
         // --- 1·2. BinData 등록 (콘텐츠 + 메타데이터) ---
         // [Task #2230] 그림 지정(assign_picture_image_native)과 규칙 공유를 위해
         // register_embedded_bin_data 로 추출.
         let position_id = self.register_embedded_bin_data(image_data, extension);
 
-        // --- 공통 자원 ---
-        let shape_attr = ShapeComponentAttr {
-            original_width: width,
-            original_height: height,
-            current_width: width,
-            current_height: height,
-            local_file_version: 1,
-            render_sx: 1.0,
-            render_sy: 1.0,
-            ..Default::default()
-        };
-        let bx = [0i32, 0, width as i32, 0];
-        let by = [width as i32, height as i32, 0, height as i32];
-        let crop = CropInfo {
-            left: 0,
-            top: 0,
-            right: (natural_width_px * 75) as i32,
-            bottom: (natural_height_px * 75) as i32,
-        };
-        // [#3719 §6-5] crop 이 기준으로 삼는 전체 좌표 범위를 IR 에도 남긴다.
-        //
-        // 종전에는 `img_dim` 을 기본값 (0,0) 으로 두었는데, HWP5 직렬화기는 그 경우
-        // `crop.right/bottom` 을 원본 크기 자리에 기록하고(control.rs 의 #1929 폴백)
-        // HWP5 파서는 그 값을 다시 `img_dim` 으로 적재한다. 그래서 **삽입 직후 IR 과
-        // 저장본 재파싱 IR 이 항상 이 한 필드만큼 어긋났다** — `edit insert-image
-        // --verify` 가 정상 삽입에도 exit 3 을 내는 형태였다(실측 diffCount=1,
-        // `imgDim: expected=(0,0) actual=(3000,1500)`).
-        //
-        // 값은 직렬화기가 이미 쓰던 것과 같고, 렌더러의 폴백(`compute_image_crop_src`
-        // 는 imgDim 이 없으면 crop.right/bottom 을 같은 자리에 쓴다)과도 같은 배율이라
-        // 그림이 놓이는 결과는 바뀌지 않는다. HWPX 산출은 종전 `imgDim 0/0` 대신 실제
-        // 좌표 범위를 얻는다(HWP5 산출과의 비대칭 해소).
-        let img_dim = ((natural_width_px * 75), (natural_height_px * 75));
-        let image_attr = ImageAttr {
-            bin_data_id: position_id,
-            brightness: 0,
-            contrast: 0,
-            effect: ImageEffect::RealPic,
-            transparency: 0,
-            external_path: None,
-        };
-
         if !cell_path.is_empty() {
-            if cell_path_is_textbox {
+            if cell_path_is_textbox || anchor_in_cell {
                 // === 글상자 내부 picture 분기 (#1322 maintainer fix) ===
+                // (`insert_picture_in_cell_native` 의 표 셀 문단 삽입도 이 분기를 쓴다.)
                 // hitTest 의 글상자 sentinel path (`cellIdx=0`) 가 넘어온 경우에는
                 // Picture 를 body paragraph 의 sibling 으로 띄우지 않고, 실제 text_box
                 // paragraph 안에 삽입한다. 글상자 내부 좌표계는 text_box content box
                 // 기준이므로 caller 가 전달한 offset 은 Para-relative 로 해석한다.
-                let (offset_x_hu, offset_y_hu) = match (paper_offset_x_hu, paper_offset_y_hu) {
-                    (Some(x), Some(y)) => (x, y),
-                    _ => (0, 0),
+                let offset_x_hu = paper_offset_x_hu.unwrap_or(0);
+                let offset_y_hu = paper_offset_y_hu.unwrap_or(0);
+                // 표 셀 문단 안 그림은 한컴 저장본처럼 가로 기준을 단(셀 내용 영역)으로 둔다.
+                let (horz_rel_to, horz_rel_bits) = if cell_path_is_textbox {
+                    (HorzRelTo::Para, 3u32)
+                } else {
+                    (HorzRelTo::Column, 2u32)
                 };
 
                 // CommonObjAttr (text_box 내부 floating):
@@ -1698,32 +1834,46 @@ impl DocumentCore {
                 //   bits 15-17=width_criterion(4=Absolute),
                 //   bits 18-20=height_criterion(2=Absolute),
                 //   bits 21-23=text_wrap(0=Square)
-                let common_attr: u32 = (2 << 3) | (3 << 8) | (4 << 15) | (2 << 18);
+                // 표 셀 문단 안 그림은 한컴처럼 본문 영역 제한(bit 13)을 켠다. 꺼 두면 한컴은
+                // 셀이 아니라 표를 둔 바깥 문단 기준으로 위치를 잡아 셀 밖(표 머리)에 그린다.
+                let in_table_cell = !cell_path_is_textbox;
+                let common_attr: u32 = (2 << 3)
+                    | (horz_rel_bits << 8)
+                    | ((in_table_cell as u32) << 13)
+                    | (4 << 15)
+                    | (2 << 18)
+                    | (1 << 26);
                 let common = CommonObjAttr {
                     ctrl_id: 0x67736F20,
                     attr: common_attr,
+                    numbering_type: crate::model::shape::ObjectNumberingType::Picture,
                     treat_as_char: false,
                     vert_rel_to: VertRelTo::Para,
-                    horz_rel_to: HorzRelTo::Para,
+                    horz_rel_to,
                     text_wrap: crate::model::shape::TextWrap::Square,
-                    horizontal_offset: offset_x_hu.max(0) as u32,
-                    vertical_offset: offset_y_hu.max(0) as u32,
+                    flow_with_text: in_table_cell,
+                    horizontal_offset: if cell_path_is_textbox {
+                        offset_x_hu.max(0)
+                    } else {
+                        offset_x_hu
+                    } as u32,
+                    vertical_offset: if cell_path_is_textbox {
+                        offset_y_hu.max(0)
+                    } else {
+                        offset_y_hu
+                    } as u32,
                     width,
                     height,
                     z_order: 1,
                     description: description.to_string(),
                     ..Default::default()
                 };
-                let pic = Picture {
+                let pic = Picture::from_embedded_image(
                     common,
-                    shape_attr,
-                    border_x: bx,
-                    border_y: by,
-                    crop,
-                    img_dim,
-                    image_attr,
-                    ..Default::default()
-                };
+                    position_id,
+                    natural_width_px,
+                    natural_height_px,
+                );
 
                 let (new_ctrl_idx, logical_after) = {
                     let section = &mut self.document.sections[section_idx];
@@ -1740,7 +1890,7 @@ impl DocumentCore {
                         .controls
                         .insert(new_ctrl_idx, Control::Picture(Box::new(pic)));
                     target_para.ctrl_data_records.insert(new_ctrl_idx, None);
-                    target_para.shift_for_inline_control_insert(new_ctrl_idx, char_offset);
+                    Self::leave_coordinate_trace(target_para, new_ctrl_idx, char_offset);
                     target_para.control_mask |= 0x00000800;
                     let logical_positions =
                         crate::document_core::helpers::find_logical_control_positions(target_para);
@@ -1752,6 +1902,10 @@ impl DocumentCore {
                     (new_ctrl_idx, logical_after)
                 };
 
+                if !cell_path_is_textbox {
+                    // 셀 문단이 바뀌었으므로 최외곽 표 host 문단의 측정 revision도 무효화한다.
+                    self.mark_cell_control_dirty(section_idx, para_idx, cell_path[0].0);
+                }
                 self.mark_section_dirty(section_idx);
                 self.recompose_section(section_idx);
                 self.paginate_if_needed();
@@ -1783,10 +1937,11 @@ impl DocumentCore {
             //   bits 3-4=vert_rel_to(0=Paper), bits 8-10=horz_rel_to(0=Paper),
             //   bits 15-17=width_criterion(4=Absolute), bits 18-20=height_criterion(2=Absolute),
             //   bits 21-23=text_wrap(0=Square)
-            let common_attr: u32 = (4 << 15) | (2 << 18);
+            let common_attr: u32 = (4 << 15) | (2 << 18) | (1 << 26);
             let common = CommonObjAttr {
                 ctrl_id: 0x67736F20,
                 attr: common_attr,
+                numbering_type: crate::model::shape::ObjectNumberingType::Picture,
                 treat_as_char: false,
                 vert_rel_to: VertRelTo::Paper,
                 horz_rel_to: HorzRelTo::Paper,
@@ -1799,16 +1954,12 @@ impl DocumentCore {
                 description: description.to_string(),
                 ..Default::default()
             };
-            let pic = Picture {
+            let pic = Picture::from_embedded_image(
                 common,
-                shape_attr,
-                border_x: bx,
-                border_y: by,
-                crop,
-                img_dim,
-                image_attr,
-                ..Default::default()
-            };
+                position_id,
+                natural_width_px,
+                natural_height_px,
+            );
 
             // table 같은 paragraph 의 sibling control 로 append.
             //
@@ -1863,10 +2014,11 @@ impl DocumentCore {
         //   bits 3-4=vert_rel_to(0=Paper), bits 8-10=horz_rel_to(0=Paper),
         //   bits 15-17=width_criterion(4=Absolute), bits 18-20=height_criterion(2=Absolute),
         //   bits 21-23=text_wrap(0=Square)
-        let common_attr: u32 = (4 << 15) | (2 << 18);
+        let common_attr: u32 = (4 << 15) | (2 << 18) | (1 << 26);
         let common = CommonObjAttr {
             ctrl_id: 0x67736F20, // "gso " — GenShape
             attr: common_attr,
+            numbering_type: crate::model::shape::ObjectNumberingType::Picture,
             treat_as_char: false,
             vert_rel_to: VertRelTo::Paper,
             horz_rel_to: HorzRelTo::Paper,
@@ -1880,16 +2032,8 @@ impl DocumentCore {
             ..Default::default()
         };
 
-        let pic = Picture {
-            common,
-            shape_attr,
-            border_x: bx,
-            border_y: by,
-            crop,
-            img_dim,
-            image_attr,
-            ..Default::default()
-        };
+        let pic =
+            Picture::from_embedded_image(common, position_id, natural_width_px, natural_height_px);
 
         // 현재 paragraph 의 sibling control 로 끼운다 (새 paragraph 생성 X).
         self.document.sections[section_idx].raw_stream = None;
@@ -1926,6 +2070,34 @@ impl DocumentCore {
     }
 }
 
+/// 그림 캡션 글 폭. 캡션이 없으면 None이다.
+pub(crate) fn picture_caption_text_width(pic: &crate::model::image::Picture) -> Option<u32> {
+    pic.caption
+        .as_ref()
+        .map(|caption| caption.text_width(pic.common.width, &pic.common.margin))
+}
+
+/// 속성 변경으로 캡션 글 폭이 바뀌었으면(새 캡션 포함) 캡션 글을 새 폭으로 다시 줄 나눈다.
+pub(crate) fn reflow_picture_caption_if_width_changed(
+    pic: &mut crate::model::image::Picture,
+    before: Option<u32>,
+    styles: &crate::renderer::style_resolver::ResolvedStyleSet,
+    dpi: f64,
+    is_hwp3_variant: bool,
+) {
+    let after = picture_caption_text_width(pic);
+    if let (Some(width), Some(caption)) = (after.filter(|_| after != before), pic.caption.as_mut())
+    {
+        super::super::text_editing::reflow_caption_to_width(
+            caption,
+            width,
+            styles,
+            dpi,
+            is_hwp3_variant,
+        );
+    }
+}
+
 #[cfg(test)]
 mod issue_1151_cell_picture_insert_tests {
     //! Issue #1151: 표 셀 안 이미지 삽입이 항상 표 밖 본문 문단에 들어가는 결함.
@@ -1958,6 +2130,7 @@ mod issue_1151_cell_picture_insert_tests {
                 ..Default::default()
             },
             paragraphs: vec![Paragraph::default()],
+            trailing_lists: None,
             raw_stream: None,
             raw_provenance: None,
         });
@@ -2658,6 +2831,7 @@ mod issue_1151_v2_tac_toggle_tests {
                 ..Default::default()
             },
             paragraphs: vec![Paragraph::default()],
+            trailing_lists: None,
             raw_stream: None,
             raw_provenance: None,
         });
@@ -3738,6 +3912,7 @@ mod issue_1280_textbox_creation_tests {
                 ..Default::default()
             },
             paragraphs: vec![Paragraph::default()],
+            trailing_lists: None,
             raw_stream: None,
             raw_provenance: None,
         });
@@ -4136,6 +4311,13 @@ mod bindata_storage_id_collision_tests {
             storage_id: 2,
             extension: Some("png".to_string()),
         });
+        // [#9878] 주입한 이미지를 불러온 원본 자원으로 기록한다. 불러오기 때처럼 기록하지
+        // 않으면 참조 없는 항목이라 HWP 저장의 #8941 정리가 뺀다.
+        core.loaded_unreferenced_bin_data =
+            crate::document_core::commands::bin_data_prune::unreferenced_bin_data_retention_keys(
+                &mut core.document,
+            )
+            .into();
         core
     }
 

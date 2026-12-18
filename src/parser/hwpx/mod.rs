@@ -16,6 +16,7 @@ mod crypto;
 pub mod header;
 pub mod reader;
 pub mod section;
+mod tracked_changes;
 pub mod utils;
 
 use std::collections::{HashMap, HashSet};
@@ -149,6 +150,17 @@ impl crate::model::bin_data::BinDataResolver for HwpxBinResolver {
     fn resolved_is_empty(&self, key: &str) -> bool {
         self.resolved_len(key) == 0
     }
+
+    fn resolve_deflated_zip_entry(
+        &self,
+        key: &str,
+    ) -> Option<crate::model::bin_data::DeflatedZipEntry> {
+        let mut reader = match self.reader.lock() {
+            Ok(reader) => reader,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        reader.raw_deflated_entry(key)
+    }
 }
 
 /// HWPX 파싱 에러
@@ -167,6 +179,10 @@ pub enum HwpxError {
     /// [Issue #1946] 비밀번호 암호화 HWPX(ODF encryption-data, AES-256-CBC).
     /// 비밀번호 없이 열었으므로 암호문을 UTF-8 로 오독하지 않고 명확히 분류한다.
     Encrypted(String),
+    /// [Issue #8561] 배포용 HWPX(`content.hpf` 루트 `hpf:distribution="1"` + ODF encryption-data).
+    /// 한컴은 사용자 입력 없이 여는 키를 쓰지만 그 유도 규칙의 공개 사양이 없어 지원하지 않는다.
+    /// 비밀번호 문서(`Encrypted`)와 구분해 사용자가 존재하지 않는 비밀번호를 찾지 않게 한다.
+    DistributionProtected(String),
     /// ODF 암호화 방식이 현재 지원 계약과 다르거나 manifest가 손상됐다.
     UnsupportedEncryption(String),
     /// 비밀번호 불일치 또는 암호문/압축 payload 손상.
@@ -180,7 +196,10 @@ pub enum HwpxError {
 impl HwpxError {
     /// 암호화 문서 여부 — 배치 게이트의 ENCRYPTED_SKIP 분류에 사용.
     pub fn is_encrypted(&self) -> bool {
-        matches!(self, HwpxError::Encrypted(_))
+        matches!(
+            self,
+            HwpxError::Encrypted(_) | HwpxError::DistributionProtected(_)
+        )
     }
 }
 
@@ -193,6 +212,7 @@ impl std::fmt::Display for HwpxError {
             HwpxError::MissingFile(e) => write!(f, "필수 파일 누락: {}", e),
             HwpxError::ConversionError(e) => write!(f, "변환 오류: {}", e),
             HwpxError::Encrypted(e) => write!(f, "암호화된 문서: {}", e),
+            HwpxError::DistributionProtected(e) => write!(f, "배포용 HWPX: {}", e),
             HwpxError::UnsupportedEncryption(e) => {
                 write!(f, "지원하지 않는 HWPX 암호화 방식: {}", e)
             }
@@ -244,6 +264,62 @@ fn detect_odf_encryption(manifest_bytes: &[u8]) -> Option<String> {
     ))
 }
 
+/// [Issue #8561] `Contents/content.hpf` 루트 요소가 배포용 표식(`distribution="1"`)을 갖는가.
+/// 접두어(`hpf:`)는 문서마다 다를 수 있어 지역 이름으로 본다. content.hpf 는 배포용
+/// 문서에서도 평문이다(manifest 의 encryption-data 엔트리 목록에 없다).
+fn content_hpf_declares_distribution(content_hpf: &[u8]) -> bool {
+    use quick_xml::events::Event;
+
+    let mut reader = quick_xml::Reader::from_reader(content_hpf);
+    let root = loop {
+        match reader.read_event() {
+            Ok(Event::Start(tag) | Event::Empty(tag)) => break tag,
+            Ok(Event::Eof) | Err(_) => return false,
+            _ => {}
+        }
+    };
+    root.local_name().as_ref() == "package"
+        && root.attributes().flatten().any(|attribute| {
+            attribute.key.local_name().as_ref() == "distribution"
+                && attribute
+                    .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                    .is_ok_and(|value| value == "1")
+        })
+}
+
+/// [Issue #8561] ODF 암호 패키지가 배포용이면 그 사실을 설명하는 오류를 돌려준다.
+fn distribution_protection(reader: &mut reader::HwpxReader) -> Option<HwpxError> {
+    let content_hpf = reader
+        .read_xml_bytes_limited("Contents/content.hpf", reader::MAX_XML_SIZE)
+        .ok()?;
+    content_hpf_declares_distribution(&content_hpf).then(|| {
+        HwpxError::DistributionProtected(
+            concat!(
+                "content.hpf 루트 hpf:distribution=\"1\" + ODF encryption-data — ",
+                "배포용 문서의 복호화 키 규칙은 공개 사양이 없어 지원하지 않습니다"
+            )
+            .to_string(),
+        )
+    })
+}
+
+/// 비밀번호 경로도 복호화를 시도하기 전에 배포용 패키지를 구분한다. 배포용 문서에는
+/// 사용자 비밀번호가 없으므로 어떤 입력도 「비밀번호 불일치」가 아니다.
+fn reject_distribution_package(data: &[u8]) -> Result<(), HwpxError> {
+    let mut reader = reader::HwpxReader::open_with_reservation(data, None)?;
+    let encrypted = reader
+        .read_xml_bytes_limited("META-INF/manifest.xml", reader::MAX_XML_SIZE)
+        .ok()
+        .is_some_and(|manifest| detect_odf_encryption(&manifest).is_some());
+    match encrypted
+        .then(|| distribution_protection(&mut reader))
+        .flatten()
+    {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
 impl From<zip::result::ZipError> for HwpxError {
     fn from(e: zip::result::ZipError) -> Self {
         HwpxError::ZipError(e.to_string())
@@ -279,6 +355,47 @@ fn resolve_master_page_hrefs<'a, 'b>(
     (hrefs, missing_refs)
 }
 
+/// 한컴은 첫 구역 첫 문단에서 구역 정의와 단 정의 사이에 글자나 다른 컨트롤이
+/// 끼면 그 구역 정의를 버리고 새 문서 기본값으로 연다. 용지·여백·첫 쪽 감추기·시작 쪽 번호·바탕쪽이
+/// 모두 기본값이 되고, 한컴으로 다시 저장하면 바탕쪽 참조도 사라진다. 같은 차례라도 둘째 구역부터는
+/// 구역 정의를 그대로 쓴다(한컴 12.30 Mac 화면, 2026-11-23).
+fn drop_first_section_def_like_hancom(section: &mut Section) {
+    use crate::model::control::Control;
+    let Some(paragraph) = section.paragraphs.first() else {
+        return;
+    };
+    let Some(secd) = paragraph
+        .controls
+        .iter()
+        .position(|c| matches!(c, Control::SectionDef(_)))
+    else {
+        return;
+    };
+    let cold_gap = paragraph.controls[secd + 1..]
+        .iter()
+        .position(|c| matches!(c, Control::ColumnDef(_)));
+    let Some(gap) = cold_gap else {
+        return;
+    };
+    if gap == 0 {
+        let offsets = paragraph.control_utf16_positions();
+        if offsets[secd].checked_add(crate::model::control::CTRL_CHAR_CODE_UNITS)
+            == Some(offsets[secd + 1])
+        {
+            return;
+        }
+    }
+    let Ok(blank) =
+        section::parse_hwpx_section(crate::serializer::hwpx::section::EMPTY_SECTION_XML)
+    else {
+        return;
+    };
+    if let Control::SectionDef(definition) = &mut section.paragraphs[0].controls[secd] {
+        **definition = blank.section_def.clone();
+    }
+    section.section_def = blank.section_def;
+}
+
 /// [#3460] `binaryItemIDRef` 를 매니페스트 위치 기준 정규 이름(`image{N}`)으로 통일한다.
 ///
 /// 섹션 파서는 `binaryItemIDRef` 에서 **숫자만 뽑아** `bin_data_id` 로 쓰고(숫자 불변식,
@@ -301,6 +418,25 @@ fn resolve_master_page_hrefs<'a, 'b>(
 /// `binaryItemIDRef` 값을 정확히 한 번만 다시 쓴다. 맵에 없는 참조(BinData
 /// 항목이 아닌 것)는 그대로 둔다.
 fn canonicalize_bin_item_refs(xml: &str, bin_data_items: &[content::PackageItem]) -> String {
+    canonicalize_bin_item_refs_where(xml, bin_data_items, |_| true)
+}
+
+/// header.xml 은 그림 참조(`img`/`image`: 테두리·배경의 그림 채우기, 그림 글머리표)만 정규화한다.
+/// 이 참조도 숫자만 뽑아 쓰므로 매니페스트 이름 번호가 위치와 어긋나면(rhwp 가 내보낸
+/// `image2`…`image12` 처럼 구멍이 있는 이름 포함) 다른 그림을 가리키거나 사라진다.
+/// 글꼴 참조는 매니페스트 ID 를 그대로 찾으므로(`resolve_embedded_font_references`) 두지 않는다.
+fn canonicalize_header_image_refs(xml: &str, bin_data_items: &[content::PackageItem]) -> String {
+    canonicalize_bin_item_refs_where(xml, bin_data_items, |tag| {
+        matches!(tag.rsplit(':').next(), Some("img" | "image"))
+    })
+}
+
+/// `binaryItemIDRef` 를 담은 요소 이름이 `rewrite_tag` 를 만족할 때만 다시 쓴다.
+fn canonicalize_bin_item_refs_where(
+    xml: &str,
+    bin_data_items: &[content::PackageItem],
+    rewrite_tag: impl Fn(&str) -> bool,
+) -> String {
     let canonical: HashMap<&str, String> = bin_data_items
         .iter()
         .enumerate()
@@ -320,13 +456,57 @@ fn canonicalize_bin_item_refs(xml: &str, bin_data_items: &[content::PackageItem]
             break;
         };
         let value = &rest[..end];
-        match canonical.get(value) {
+        let tag = out.rfind('<').map_or("", |start| {
+            out[start + 1..]
+                .split(|c: char| c.is_ascii_whitespace())
+                .next()
+                .unwrap_or("")
+        });
+        match canonical.get(value).filter(|_| rewrite_tag(tag)) {
             Some(canon) => out.push_str(canon),
             None => out.push_str(value),
         }
         rest = &rest[end..]; // 닫는 따옴표부터 이어 붙인다.
     }
     out.push_str(rest);
+    out
+}
+
+/// 그림 글머리표의 manifest 참조도 본문 그림과 같은 BinData 순번으로 정규화한다.
+/// 글꼴 등의 다른 header 참조는 원본 ID로 별도 해석하므로 글머리표 구간만 바꾼다.
+fn canonicalize_bullet_image_refs(xml: &str, items: &[content::PackageItem]) -> String {
+    use quick_xml::events::Event;
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut ranges = Vec::new();
+    let mut start = None;
+    loop {
+        let before = reader.buffer_position() as usize;
+        match reader.read_event() {
+            Ok(Event::Start(e)) if e.local_name().as_ref() == "bullet" => start = Some(before),
+            Ok(Event::End(e)) if e.local_name().as_ref() == "bullet" => {
+                if let Some(begin) = start.take() {
+                    ranges.push((begin, reader.buffer_position() as usize));
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    let mut out = String::with_capacity(xml.len());
+    let mut last = 0;
+    for (begin, end) in ranges {
+        if begin < last
+            || end > xml.len()
+            || !xml.is_char_boundary(begin)
+            || !xml.is_char_boundary(end)
+        {
+            return xml.to_string();
+        }
+        out.push_str(&xml[last..begin]);
+        out.push_str(&canonicalize_bin_item_refs(&xml[begin..end], items));
+        last = end;
+    }
+    out.push_str(&xml[last..]);
     out
 }
 
@@ -376,8 +556,23 @@ fn parse_settings_print_method(xml: &str) -> Option<u32> {
 }
 
 pub fn parse_hwpx(data: &[u8]) -> Result<Document, HwpxError> {
+    parse_hwpx_with_reservation(data, None)
+}
+
+pub(crate) fn parse_hwpx_with_reservation(
+    data: &[u8],
+    reservation: Option<std::sync::Arc<dyn crate::storage::Reservation>>,
+) -> Result<Document, HwpxError> {
+    parse_hwpx_package(data, reservation, false)
+}
+
+fn parse_hwpx_package(
+    data: &[u8],
+    reservation: Option<std::sync::Arc<dyn crate::storage::Reservation>>,
+    recover_legacy_alpha: bool,
+) -> Result<Document, HwpxError> {
     // 1. ZIP 컨테이너 열기
-    let mut reader = reader::HwpxReader::open(data)?;
+    let mut reader = reader::HwpxReader::open_with_reservation(data, reservation.clone())?;
 
     // [Issue #1946] 암호화 HWPX 조기 감지. META-INF/manifest.xml 은 암호화 문서에서도
     // 평문이며, 암호화된 엔트리마다 <odf:encryption-data> 블록을 갖는다. 감지하면
@@ -386,6 +581,9 @@ pub fn parse_hwpx(data: &[u8]) -> Result<Document, HwpxError> {
     match reader.read_xml_bytes_limited("META-INF/manifest.xml", reader::MAX_XML_SIZE) {
         Ok(manifest) => {
             if let Some(detail) = detect_odf_encryption(&manifest) {
+                if let Some(error) = distribution_protection(&mut reader) {
+                    return Err(error);
+                }
                 return Err(HwpxError::Encrypted(detail));
             }
         }
@@ -404,6 +602,9 @@ pub fn parse_hwpx(data: &[u8]) -> Result<Document, HwpxError> {
         "Preview/PrvImage.png",
         crate::model::document::HWP5_ORIGIN_HWPX_MARKER_PATH,
         crate::model::document::HWP3_ORIGIN_HWPX_MARKER_PATH,
+        crate::model::document::HWP3_ORIGIN_HWPX_PARAGRAPH_AXIS_PATH,
+        crate::model::document::HWP3_EXTERNAL_REALIGN_HWPX_PATH,
+        crate::model::document::HWPX_ORIGIN_HWPX_MARKER_PATH,
     ];
     let mut hwpx_aux_entries: Vec<(String, Vec<u8>)> = Vec::new();
     for path in HWPX_AUX_PATHS {
@@ -454,16 +655,46 @@ pub fn parse_hwpx(data: &[u8]) -> Result<Document, HwpxError> {
     ));
     let package_info = content::parse_content_hpf(&content_xml)?;
 
+    // 2-1. rhwp 원본 마커만 있고 정수 alpha 표지가 없으면 예전 rhwp 저장본이다 — 그 시절
+    // 저장기는 채우기 alpha 를 0.0~1.0 비율로 썼다(완전 투명 = `1`). header 의 borderFill 과
+    // 구역의 도형 채우기가 모두 이 규칙을 따른다.
+    let legacy_origin = hwpx_aux_entries.iter().any(|(path, _)| {
+        path == crate::model::document::HWP5_ORIGIN_HWPX_MARKER_PATH
+            || path == crate::model::document::HWP3_ORIGIN_HWPX_MARKER_PATH
+    });
+    let ratio_alpha = (legacy_origin || recover_legacy_alpha)
+        && !reader.contains_entry(crate::model::document::RHWP_BYTE_ALPHA_HWPX_MARKER_PATH);
+    let _ratio_alpha_guard = utils::RatioAlphaGuard::set(ratio_alpha);
+
     // 3. header.xml → DocInfo, DocProperties
-    let header_xml = reader.read_file("Contents/header.xml")?;
+    let original_header = reader.read_file("Contents/header.xml")?;
+    let header_xml = canonicalize_bullet_image_refs(&original_header, &package_info.bin_data_items);
+    let tracking_visibility = tracked_changes::Visibility::from_header(&header_xml)?;
     // 평문 여백의 단위 전환은 header.xml이 아닌 패키지 xmlVersion에 따른다.
     let physical_plain_margin = hwpx_aux_entries
         .iter()
         .find(|(path, _)| path == "version.xml")
         .and_then(|(_, bytes)| std::str::from_utf8(bytes).ok())
         .is_some_and(physical_para_margin_units_from_version);
-    let (mut doc_info, doc_properties) =
-        header::parse_hwpx_header_with_plain_margin_units(&header_xml, physical_plain_margin)?;
+    let (mut doc_info, doc_properties) = header::parse_hwpx_header_with_plain_margin_units(
+        &canonicalize_header_image_refs(&header_xml, &package_info.bin_data_items),
+        physical_plain_margin,
+    )?;
+    use crate::model::document_compatibility::DocumentCompatibility;
+    if let Ok(bytes) = reader.read_file_bytes_limited(
+        DocumentCompatibility::HWPX_ENTRY,
+        DocumentCompatibility::ENCODED_SIZE,
+    ) {
+        DocumentCompatibility::restore_nonpreset(&mut doc_info, original_header.as_bytes(), &bytes);
+    }
+    let default_para_shape_id = u16::try_from(doc_info.para_shapes.len()).ok();
+    let default_para_shape_scope = section::DefaultParaShapeScope::enter(default_para_shape_id);
+    if let Ok(bytes) = reader.read_file_bytes_limited(
+        crate::model::native_font_program::HWPX_ENTRY,
+        crate::model::native_font_program::MAX_BYTES,
+    ) {
+        crate::model::native_font_program::decode(&mut doc_info, header_xml.as_bytes(), &bytes);
+    }
     resolve_embedded_font_references(&mut doc_info, &package_info.bin_data_items);
 
     // [Task #1608] head version("1.4")은 HWPML **스키마 버전**일 뿐 HWP3→HWPX 변환 지표가
@@ -484,6 +715,43 @@ pub fn parse_hwpx(data: &[u8]) -> Result<Document, HwpxError> {
         .find(|(path, _)| path == "settings.xml")
         .and_then(|(_, bytes)| std::str::from_utf8(bytes).ok())
         .and_then(parse_settings_print_method);
+
+    // HWP 저장에 사용하는 DOC_DATA 기본값을 실제 HWPX 인쇄 설정과 맞춘다.
+    // 원문 settings.xml은 그대로 보존하고 다른 인쇄 키도 변경하지 않는다.
+    let crop_mark = hwpx_aux_entries
+        .iter()
+        .find(|(path, _)| path == "settings.xml")
+        .and_then(|(_, bytes)| Document::hwpx_print_crop_mark(bytes));
+    if let Some(enabled) = crop_mark {
+        let mut found = false;
+        for record in &mut doc_info.extra_records {
+            if record.tag_id != crate::parser::tags::HWPTAG_DOC_DATA {
+                continue;
+            }
+            for pair in record.data.chunks_exact_mut(8) {
+                if u32::from_le_bytes(pair[..4].try_into().unwrap()) == 0x0006_401a {
+                    pair[4..].copy_from_slice(&u32::from(enabled).to_le_bytes());
+                    found = true;
+                }
+            }
+        }
+        if !found {
+            // linkInfo가 없는 HWPX도 유효한 DOC_DATA 매개변수 집합을 만든다.
+            let mut data = Vec::with_capacity(24);
+            for word in [0x021c_u16, 1, 0, 0x0207, 0x8000, 0x0207, 1, 0] {
+                data.extend_from_slice(&word.to_le_bytes());
+            }
+            data.extend_from_slice(&0x0006_401a_u32.to_le_bytes());
+            data.extend_from_slice(&u32::from(enabled).to_le_bytes());
+            doc_info
+                .extra_records
+                .push(crate::model::document::RawRecord {
+                    tag_id: crate::parser::tags::HWPTAG_DOC_DATA,
+                    level: 0,
+                    data,
+                });
+        }
+    }
 
     // BinData 목록을 DocInfo에 등록
     // [Task #873] isEmbeded="0" 인 외부 file 참조 (예: HWP3 → HWPX 변환본 의 절대 경로)
@@ -518,8 +786,11 @@ pub fn parse_hwpx(data: &[u8]) -> Result<Document, HwpxError> {
     let has_hwp3_origin = hwpx_aux_entries
         .iter()
         .any(|(path, _)| path == crate::model::document::HWP3_ORIGIN_HWPX_MARKER_PATH);
+    // [#8303] HWP3 원본 산출물도 같은 문단 축 표지를 별도 엔트리로 싣는다.
     let paragraph_axis = hwpx_aux_entries.iter().any(|(path, value)| {
-        path == crate::model::document::HWP5_ORIGIN_HWPX_MARKER_PATH
+        (path == crate::model::document::HWP5_ORIGIN_HWPX_MARKER_PATH
+            || (has_hwp3_origin
+                && path == crate::model::document::HWP3_ORIGIN_HWPX_PARAGRAPH_AXIS_PATH))
             && value == crate::model::document::HWP5_ORIGIN_HWPX_PARAGRAPH_AXIS
     });
     let _hwp5_origin_guard = section::Hwp5OriginSourceGuard::set(has_hwp5_origin, paragraph_axis);
@@ -527,10 +798,50 @@ pub fn parse_hwpx(data: &[u8]) -> Result<Document, HwpxError> {
     // TAC 계약을 쓴다.
     let _hwp3_origin_guard =
         section::Hwp3OriginSourceGuard::set(has_hwp3_origin && !has_hwp5_origin);
+    // 한/글은 header.xml `secCnt` 가 선언한 수만큼의 앞 구역만 읽는다. spine 이 더 많은
+    // 구역 파일을 나열하면(옛 rhwp 저장본, #1557 이전) 뒤 구역은 문서에 없다.
+    // 선언이 없거나 0 이거나 spine 보다 크면 spine 을 그대로 따른다.
+    let loaded_section_count = header::parse_hwpx_declared_section_count(&header_xml)
+        .filter(|&declared| declared >= 1 && declared < package_info.section_files.len())
+        .unwrap_or(package_info.section_files.len());
+    if loaded_section_count < package_info.section_files.len() {
+        eprintln!(
+            "경고: header.xml secCnt={} < spine 구역 {}개 — 한/글처럼 앞 {}개 구역만 읽는다",
+            loaded_section_count,
+            package_info.section_files.len(),
+            loaded_section_count
+        );
+    }
+    let hwp3_page_ownership = (!has_hwp5_origin)
+        .then(|| {
+            hwpx_aux_entries.iter().find_map(|(path, bytes)| {
+                (path == crate::model::document::HWP3_ORIGIN_HWPX_MARKER_PATH)
+                    .then(|| {
+                        crate::model::hwp3_page_ownership::PageOwnership::decode(
+                            bytes,
+                            header_xml.as_bytes(),
+                            loaded_section_count,
+                        )
+                    })
+                    .flatten()
+            })
+        })
+        .flatten();
     let mut sections = Vec::new();
-    for (section_idx, section_href) in package_info.section_files.iter().enumerate() {
+    for (section_idx, section_href) in package_info
+        .section_files
+        .iter()
+        .take(loaded_section_count)
+        .enumerate()
+    {
         let section_xml = reader.read_file(section_href)?;
+        let stored_xml_digest = hwp3_page_ownership
+            .as_ref()
+            .map(|_| crate::model::hwp3_page_ownership::digest(section_xml.as_bytes()));
         let section_xml = canonicalize_bin_item_refs(&section_xml, &package_info.bin_data_items);
+        let projected_xml = tracking_visibility.project(&section_xml)?;
+        let can_restore_page_ownership = projected_xml.is_none();
+        let section_xml = projected_xml.unwrap_or(section_xml);
         let master_page_refs = match section::collect_hwpx_section_master_page_refs(&section_xml) {
             Ok(refs) => refs,
             Err(e) => {
@@ -540,6 +851,13 @@ pub fn parse_hwpx(data: &[u8]) -> Result<Document, HwpxError> {
         };
         match section::parse_hwpx_section(&section_xml) {
             Ok(mut section) => {
+                if can_restore_page_ownership {
+                    if let (Some(ownership), Some(xml_digest)) =
+                        (&hwp3_page_ownership, &stored_xml_digest)
+                    {
+                        ownership.restore_section(section_idx, xml_digest, &mut section);
+                    }
+                }
                 let (master_page_hrefs, missing_master_page_refs) =
                     resolve_master_page_hrefs(&master_page_refs, &package_info.master_page_items);
                 for missing_ref in missing_master_page_refs {
@@ -578,6 +896,16 @@ pub fn parse_hwpx(data: &[u8]) -> Result<Document, HwpxError> {
                         }
                     }
                 }
+                // 바탕쪽 파트는 section XML 뒤에 붙는다. 저장기가 읽는 첫 문단의
+                // 구역 정의 사본에도 확정된 목록을 반영해야 HWPX → HWP 재저장에서
+                // 기본 바탕쪽이 빠지지 않는다. 확장 바탕쪽은 같은 목록의 소유 정보를 쓴다.
+                if let Some(paragraph) = section.paragraphs.first_mut() {
+                    for control in &mut paragraph.controls {
+                        if let crate::model::control::Control::SectionDef(definition) = control {
+                            definition.master_pages = section.section_def.master_pages.clone();
+                        }
+                    }
+                }
                 sections.push(section);
             }
             Err(e @ HwpxError::DrawingTextStructure(_)) => return Err(e),
@@ -591,6 +919,9 @@ pub fn parse_hwpx(data: &[u8]) -> Result<Document, HwpxError> {
     // [#6868 잔여] 구역 경계를 넘는 누름틀의 종료 마커를 잇는다 — 구역 하나를 파싱하는
     // 동안에는 앞 구역에서 열린 필드를 볼 수 없다.
     section::link_orphan_field_ends_across_sections(&mut sections);
+    if let Some(first) = sections.first_mut() {
+        drop_first_section_def_like_hancom(first);
+    }
 
     // [Task #1608] (제거) 과거 Task #554 의 HWP3-origin tolerance 부여는
     // head version == "1.4" 오탐지로 네이티브 HWPX 전반에 부당 적용되어 삭제했다.
@@ -611,19 +942,23 @@ pub fn parse_hwpx(data: &[u8]) -> Result<Document, HwpxError> {
         .collect();
     let bin_resolver: std::sync::Arc<dyn crate::model::bin_data::BinDataResolver> =
         std::sync::Arc::new(HwpxBinResolver {
-            reader: std::sync::Mutex::new(reader::HwpxReader::open(data)?),
+            reader: std::sync::Mutex::new(reader::HwpxReader::open_with_reservation(
+                data,
+                reservation.clone(),
+            )?),
             ole_hrefs,
         });
 
     let mut bin_data_content = Vec::new();
     for (i, item) in package_info.bin_data_items.iter().enumerate() {
-        // [Task #873] isEmbeded="0" (외부 file 참조) 는 ZIP 영역 영역 부재. skip.
-        // populate_link_image_paths + populate_external_images_from_dir 가 후처리.
+        // 외부 그림은 ZIP에 바이트가 없어도 manifest 순번을 사용한다.
+        // 빈 슬롯을 남겨 뒤쪽의 내장 그림이 원래 순번을 유지하도록 한다.
         //
         // Issue #1283: 일부 HWPX는 ZIP 내부 OLE(`BinData/*.ole`)에도 isEmbeded="0"을
         // 기록한다. 이 경우는 외부 링크가 아니므로 로드해야 기존 OLE `/Contents`
         // 차트 렌더러가 동작한다.
         if !item.is_embedded && !is_internal_ole_package_item(item) {
+            bin_data_content.push(crate::model::bin_data::link_slot());
             continue;
         }
         bin_data_content.push(BinDataContent {
@@ -638,21 +973,31 @@ pub fn parse_hwpx(data: &[u8]) -> Result<Document, HwpxError> {
 
     // 5-1. Chart/*.xml (OOXML 차트) 로딩 — bin_data_id = 60000+N, extension="ooxml_chart"
     // section 파서에서 <hp:chart chartIDRef="Chart/chartN.xml">를 만나면 동일 ID의 OleShape 생성
+    // [#9884] 지운 차트를 뺀 저장본은 번호에 빈 자리가 있다(예: chart2~4 만). 빈 번호에서
+    // 멈추면 뒤 차트를 모두 잃으므로 건너뛴다.
     for n in 1..=64u16 {
         let path = format!("Chart/chart{}.xml", n);
-        match reader.read_file_bytes(&path) {
-            Ok(data) => {
-                bin_data_content.push(BinDataContent {
-                    id: 60000 + n,
-                    data: data.into(),
-                    extension: "ooxml_chart".to_string(),
-                });
-            }
-            Err(_) => break,
+        if let Ok(data) = reader.read_file_bytes(&path) {
+            bin_data_content.push(BinDataContent {
+                id: 60000 + n,
+                data: data.into(),
+                extension: "ooxml_chart".to_string(),
+            });
         }
     }
 
     // Document 조립
+    if default_para_shape_scope.used() {
+        // 한컴 2020 저장 대조: 참조 생략은 명시적 0번이 아닌 160% 기본 모양이다.
+        // 명시 참조는 그대로 보존하며 중첩 문단도 같은 모델 모양을 사용한다.
+        doc_info.para_shapes.push(crate::model::style::ParaShape {
+            attr1: 0x180,
+            line_spacing: 160,
+            line_spacing_v2: 160,
+            border_fill_id: u16::from(!doc_info.border_fills.is_empty()),
+            ..Default::default()
+        });
+    }
     let model_header = FileHeader {
         version: HwpVersion {
             major: 5,
@@ -679,6 +1024,7 @@ pub fn parse_hwpx(data: &[u8]) -> Result<Document, HwpxError> {
         contract_streams::extract_contract_streams(&mut reader, super::MAX_THUMBNAIL_BYTES);
 
     let mut doc = Document {
+        memo_parents: Vec::new(),
         header: model_header,
         doc_properties,
         doc_info,
@@ -694,6 +1040,7 @@ pub fn parse_hwpx(data: &[u8]) -> Result<Document, HwpxError> {
             hwp3_lineage: false,
             hwpx_lineage: false,
             hft_ascii_halfwidth_witnessed: false,
+            stored_rows_before_hancom_2020: false,
         },
     };
     // HWP3-origin 마커가 있으면 계보를 복원한다 — 직파싱 HWP3 와 같은
@@ -710,11 +1057,47 @@ pub fn parse_hwpx(data: &[u8]) -> Result<Document, HwpxError> {
     // dir 영역 basename 매칭 영역 image 영역 자동 load. HWP5 parser 와 동일 처리.
     super::populate_link_image_paths(&mut doc);
 
+    // Restore the logical row owners before resolving paint ownership hashes.
+    if let Ok(bytes) = reader.read_file_bytes_limited(
+        crate::model::table_row_grid::HWPX_ENTRY,
+        crate::model::table_row_grid::MAX_BYTES,
+    ) {
+        crate::model::table_row_grid::decode(&mut doc, &bytes);
+    }
+    if let Ok(bytes) = reader.read_file_bytes_limited(
+        crate::model::border_paint::HWPX_ENTRY,
+        crate::model::border_paint::MAX_BYTES,
+    ) {
+        crate::model::border_paint::decode(&mut doc, &bytes);
+    }
+    if let Ok(bytes) = reader.read_file_bytes_limited(
+        crate::model::text_clip::HWPX_ENTRY,
+        crate::model::text_clip::MAX_BYTES,
+    ) {
+        crate::model::text_clip::decode(&mut doc, &bytes);
+    }
+    if let Ok(bytes) = reader.read_file_bytes_limited(
+        crate::model::text_paint::HWPX_ENTRY,
+        crate::model::text_paint::MAX_BYTES,
+    ) {
+        crate::model::text_paint::decode(&mut doc, &bytes);
+    }
     if let Ok(bytes) =
         reader.read_file_bytes_limited(crate::model::hyperlink_format::HWPX_ENTRY, 16 * 1024 * 1024)
     {
         crate::model::hyperlink_format::decode(&mut doc, &bytes);
     }
+    // 메모 댓글 관계.
+    if let Ok(bytes) = reader.read_file_bytes_limited(
+        crate::model::memo_extended::HWPX_ENTRY,
+        crate::model::memo_extended::MAX_BYTES,
+    ) {
+        doc.memo_parents =
+            crate::model::memo_extended::decode_hwpx(&String::from_utf8_lossy(&bytes));
+    }
+    // 개체 번호는 autoNum 필드의 저장 캐시나 필드 개수가 아니라 실제 소유 개체의
+    // numberingType과 순번에서 결정한다. 각주·쪽 번호의 별도 저장 계약은 유지한다.
+    super::auto_numbers::assign_object_numbers(&mut doc);
     Ok(doc)
 }
 
@@ -724,10 +1107,34 @@ pub fn parse_hwpx(data: &[u8]) -> Result<Document, HwpxError> {
 /// `parse_hwpx` 경로로 들어간다. 비암호 HWPX에 비밀번호를 넘기면 원본 바이트를
 /// 다시 쓰지 않고 종전 파서 결과를 그대로 반환한다.
 pub fn parse_hwpx_with_password(data: &[u8], password: &[u8]) -> Result<Document, HwpxError> {
-    match crypto::decrypt_hwpx_package(data, password)? {
-        Some(decrypted) => parse_hwpx(&decrypted),
-        None => parse_hwpx(data),
+    parse_hwpx_for_open(data, Some(password), false)
+}
+
+pub(super) fn parse_hwpx_for_open(
+    data: &[u8],
+    password: Option<&[u8]>,
+    recover_legacy_alpha: bool,
+) -> Result<Document, HwpxError> {
+    let decrypted = match password {
+        Some(password) => {
+            reject_distribution_package(data)?;
+            crypto::decrypt_hwpx_package(data, password)?
+        }
+        None => None,
+    };
+    let mut document = parse_hwpx_package(
+        decrypted.as_deref().unwrap_or(data),
+        None,
+        recover_legacy_alpha,
+    )?;
+    // 암호를 풀어 연 패키지는 원본이 암호 문서다. HWP5 의 FileHeader 암호 플래그와 같은 뜻으로
+    // `header.encrypted` 를 세운다(문서 정보·info·explain·explore 가 읽는다). 저장은 이 값으로
+    // 암호를 걸지 않는다 — HWP 저장은 비밀번호를 받을 때만 걸고 그 밖에는 플래그를 지우며,
+    // HWPX 저장은 이 값을 읽지 않는다.
+    if decrypted.is_some() {
+        document.header.encrypted = true;
     }
+    Ok(document)
 }
 
 fn resolve_embedded_font_references(

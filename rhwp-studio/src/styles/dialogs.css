@@ -15,12 +15,29 @@
 }
 
 .dialog-wrap {
+  display: flex;
+  flex-direction: column;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 24px);
+  overflow: hidden;
   background: var(--color-surface-raised);
   border: 1px solid var(--color-primary-subtle);
   box-sizing: border-box;
   font-size: var(--font-size-base);
   color: var(--color-text);
   box-shadow: var(--shadow-dropdown);
+}
+
+/* 제목과 조작은 고정하고, 남은 높이에서 본문이 스크롤한다. */
+.dialog-wrap > .dialog-title,
+.dialog-wrap > .dialog-footer {
+  flex: 0 0 auto;
+}
+
+.dialog-wrap > .dialog-body {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 
 .dialog-title {
@@ -36,6 +53,7 @@
 }
 
 .dialog-close {
+  flex: 0 0 auto;
   width: 16px;
   height: 16px;
   border: none;
@@ -73,12 +91,13 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
-  overflow: hidden;
+  /* 안내와 후보 한 줄도 함께 못 담는 낮은 화면에서는 본문도 이동할 수 있다. */
+  overflow: auto;
 }
 
 .recovery-draft-list {
   flex: 1 1 auto;
-  min-height: 0;
+  min-height: 4lh;
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
@@ -91,6 +110,88 @@
 .recovery-draft-title {
   overflow-wrap: anywhere;
 }
+
+/* PDF 가져오기: 제목과 조작은 고정하고 설정 영역만 스크롤한다. */
+.dialog-wrap.dialog-pdf-import {
+  display: flex;
+  flex-direction: column;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 24px);
+  overflow: hidden;
+}
+.dialog-pdf-import > .dialog-title,
+.dialog-pdf-import > .dialog-footer { flex: 0 0 auto; }
+.dialog-pdf-import > .dialog-pdf-import-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  line-height: 1.5;
+}
+.dialog-pdf-import-body > * { flex-shrink: 0; }
+.dialog-pdf-import p, .dialog-pdf-import h3, .dialog-pdf-import dl { margin: 0; }
+.dialog-pdf-import-file {
+  padding: 12px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-lighter);
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+}
+.dialog-pdf-import-file strong { display: block; margin-bottom: 4px; }
+.dialog-pdf-import-help, .dialog-pdf-import-file p { color: var(--color-text-muted); }
+.dialog-pdf-import-help, .dialog-pdf-import-example { overflow-wrap: anywhere; }
+.dialog-pdf-import-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.dialog-pdf-import-field {
+  display: grid;
+  grid-template-columns: minmax(100px, 1fr) minmax(0, 2fr);
+  gap: 8px;
+  align-items: center;
+}
+.dialog-pdf-import .dialog-select, .dialog-pdf-import .dialog-input {
+  width: 100%;
+  min-height: 32px;
+  box-sizing: border-box;
+}
+.dialog-pdf-import details {
+  border: 1px solid var(--color-border-lighter);
+  border-radius: var(--radius-sm);
+}
+.dialog-pdf-import summary { padding: 10px 12px; cursor: pointer; font-weight: bold; }
+.dialog-pdf-import summary:focus-visible { outline: 2px solid var(--color-primary); outline-offset: -2px; }
+.dialog-pdf-import-settings { display: flex; flex-direction: column; gap: 10px; padding: 0 12px 12px; }
+.dialog-pdf-import h3 { font-size: inherit; }
+.dialog-pdf-import-policy { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; }
+.dialog-pdf-import-policy dd { margin: 0; text-align: right; }
+.dialog-pdf-import-expert .dialog-pdf-import-field { grid-template-columns: 1fr; }
+.dialog-pdf-import-json {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-family: monospace;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+textarea.dialog-pdf-import-json { resize: vertical; min-height: 80px; max-height: 200px; }
+pre.dialog-pdf-import-json { margin: 0; max-height: 160px; overflow: auto; }
+.dialog-pdf-import [aria-invalid="true"] { border-color: var(--ui-danger); }
+.dialog-pdf-import-error {
+  grid-column: 1 / -1;
+  color: var(--ui-danger);
+  padding: 10px;
+  border: 1px solid var(--ui-danger);
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+}
+.dialog-pdf-import [role="status"] { overflow-wrap: anywhere; }
+.dialog-pdf-import progress { width: 100%; height: 8px; accent-color: var(--color-primary); }
 
 .dialog-section {
   border: 1px solid var(--color-border-lighter);
@@ -432,6 +533,32 @@
 
 /* ── 제품 정보 다이얼로그 ── */
 
+/* 낮거나 좁은 화면에서도 제목 줄·닫기 버튼이 화면 안에 남도록 본문만 스크롤한다 (#8905). */
+.dialog-wrap.about-dialog {
+  display: flex;
+  flex-direction: column;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 24px);
+  overflow: hidden;
+}
+
+.about-dialog > .dialog-title,
+.about-dialog > .dialog-footer {
+  flex: 0 0 auto;
+}
+
+/* 스크롤되는 본문과 닫기 버튼 줄을 구분한다. */
+.about-dialog > .dialog-footer {
+  padding-top: 8px;
+  border-top: 1px solid var(--ui-border-subtle);
+}
+
+.about-dialog > .about-body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .about-body {
   text-align: center;
   padding: 16px 24px;
@@ -529,6 +656,8 @@
    ================================================================ */
 .dialog-tabs {
   display: flex;
+  flex: 0 0 auto;
+  overflow-x: auto;
   gap: 0;
   border-bottom: 1px solid var(--ui-border-strong);
   padding: 0 12px;
@@ -536,6 +665,8 @@
 }
 
 .dialog-tab {
+  flex: 0 0 auto;
+  white-space: nowrap;
   padding: 5px 14px;
   font-size: var(--font-size-sm);
   cursor: pointer;
@@ -1084,3 +1215,71 @@
 /* 계산식 오류 표시 */
 .formula-error { margin-top: 8px; padding: 8px 12px; background: var(--ui-warning-bg); border: 1px solid var(--ui-warning-border); border-radius: 4px; color: var(--ui-warning-text); font-size: var(--font-size-base); }
 .formula-input-error { border-color: var(--ui-danger-strong) !important; box-shadow: 0 0 0 2px var(--ui-danger-soft) !important; }
+
+.memo-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.memo-dialog-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 11rem;
+  overflow: auto;
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-border);
+  border-radius: 4px;
+}
+.memo-dialog-list [role="option"] {
+  display: grid;
+  gap: 3px;
+  padding: 7px 9px;
+  border: 0;
+  border-bottom: 1px solid var(--ui-border-subtle);
+  background: transparent;
+  color: var(--ui-text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.memo-dialog-list [role="option"]:last-child { border-bottom: 0; }
+.memo-dialog-list [role="option"]:disabled { color: var(--ui-text-disabled); cursor: default; }
+.memo-dialog-list [role="option"]:not(:disabled):hover { background: var(--ui-hover); }
+.memo-dialog-list [role="option"][aria-selected="true"] { background: var(--ui-selected); }
+.memo-dialog-list [role="option"]:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.memo-dialog-list [role="option"].is-reply { padding-inline-start: 22px; }
+.memo-list-preview, .memo-list-meta { min-width: 0; overflow-wrap: anywhere; }
+.memo-list-preview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  white-space: pre-line;
+  font-weight: 600;
+}
+.memo-list-meta, .memo-dialog-location { color: var(--ui-text-muted); font-size: .9em; }
+.memo-dialog-location summary { cursor: pointer; }
+.memo-dialog-location span { display: block; margin-block-start: 4px; overflow-wrap: anywhere; }
+
+/* 모바일의 가로 스크롤 폭과 별개로 확인·닫기 버튼을 실제 화면 너비에 맞춘다. */
+@media (max-width: 767px) {
+  .modal-overlay:has(> [data-memo-dialog]) {
+    width: 100vw;
+    width: 100dvw;
+  }
+}
+
+[data-memo-switch] .dialog-footer { flex-wrap: wrap; }
+
+@media (max-width: 767px) {
+  .modal-overlay:has(> [data-memo-switch]) {
+    width: 100vw;
+    width: 100dvw;
+    height: 100vh;
+    height: 100dvh;
+  }
+}

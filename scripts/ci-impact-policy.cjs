@@ -2,7 +2,7 @@
 
 const fs = require('node:fs');
 
-const POLICY_VERSION = '6';
+const POLICY_VERSION = '9';
 const POLICY_CONTEXT = 'CI Impact Policy';
 const WORKFLOW_ORDER = ['CI', 'CodeQL', 'Render Diff'];
 const WORKFLOW_PATHS = {
@@ -14,7 +14,7 @@ const WRITER_PERMISSIONS = new Set(['admin', 'maintain', 'write']);
 const FRONTEND_MODES = new Set(['none', 'unit', 'package']);
 const BOOLEAN_VALUES = new Set(['true', 'false']);
 const CLASSIFICATION_STATUSES = new Set(['classified', 'full']);
-const CODEQL_LANGUAGE_ORDER = ['javascript-typescript', 'python', 'rust'];
+const CODEQL_LANGUAGE_ORDER = ['javascript-typescript', 'python', 'rust', 'actions'];
 
 const CI_PUSH_PATHS_IGNORE = []; // CI push is release-tag-only; no branch push checks.
 
@@ -23,7 +23,18 @@ const CI_PULL_REQUEST_PATHS_IGNORE = [
   'assets/edge/**',
   'assets/logo/**',
   'assets/screenshots/**',
-  '*.md',
+  'CHANGELOG.md',
+  'CHANGELOG_EN.md',
+  'CONTRIBUTING.md',
+  'CONVENTIONS.md',
+  'GEMINI.md',
+  'QWEN.md',
+  'README.md',
+  'README_EN.md',
+  'ROADMAP.md',
+  'SECURITY.md',
+  'THIRD_PARTY.md',
+  'THIRD_PARTY_LICENSES.md',
   'LICENSE',
   '.github/ISSUE_TEMPLATE/**',
   '.github/FUNDING.yml',
@@ -38,7 +49,18 @@ const CODEQL_PUSH_PATHS_IGNORE = []; // CodeQL has no push trigger.
 
 const CODEQL_PULL_REQUEST_PATHS_IGNORE = [
   'assets/**',
-  '*.md',
+  'CHANGELOG.md',
+  'CHANGELOG_EN.md',
+  'CONTRIBUTING.md',
+  'CONVENTIONS.md',
+  'GEMINI.md',
+  'QWEN.md',
+  'README.md',
+  'README_EN.md',
+  'ROADMAP.md',
+  'SECURITY.md',
+  'THIRD_PARTY.md',
+  'THIRD_PARTY_LICENSES.md',
   'LICENSE',
   '.github/ISSUE_TEMPLATE/**',
   '.github/FUNDING.yml',
@@ -66,6 +88,8 @@ const DEPLOY_PAGES_PUSH_PATHS_IGNORE = [
 ];
 
 const RENDER_DIFF_PULL_REQUEST_PATHS = [
+  'AGENTS.md',
+  'CLAUDE.md',
   'Cargo.toml',
   'Cargo.lock',
   'src/paint/**',
@@ -79,6 +103,8 @@ const RENDER_DIFF_PULL_REQUEST_PATHS = [
   'assets/fonts/**',
   'ttfs/**',
   'scripts/renderer_baseline.py',
+  'scripts/measure_render_diff_wasm.py',
+  'scripts/wasm-pack-locked.sh',
   'scripts/renderer_baseline_manifest.json',
   'scripts/ci-impact-classifier.cjs',
   'scripts/generate_font_glyph_payload_fixture.py',
@@ -105,11 +131,12 @@ const CI_RUST_JOBS = [
   'build-test-archive-b',
   'build-test-archive-c',
   'build-test-archive-d',
+  'build-test-archive-e',
   'test-archive-a-shard-1',
   'test-archive-b-shard-1',
   'test-archive-c-shard-1',
   'test-archive-d-shard-1',
-  'test-archive-d-shard-2',
+  'test-archive-e-shard-1',
 ];
 // Reusable workflow calls have two observed REST job names: a skipped call keeps only
 // its caller job id, while an executed call is reported as "caller / called job name".
@@ -132,6 +159,10 @@ const CI_JOB_ALIASES = {
     'build-test-archive-d',
     'build-test-archive-d / Build test archive (d)',
   ],
+  'build-test-archive-e': [
+    'build-test-archive-e',
+    'build-test-archive-e / Build test archive (e)',
+  ],
   'test-archive-a-shard-1': [
     'test-archive-a-shard-1',
     'test-archive-a-shard-1 / Default-feature tests (Archive A)',
@@ -146,11 +177,11 @@ const CI_JOB_ALIASES = {
   ],
   'test-archive-d-shard-1': [
     'test-archive-d-shard-1',
-    'test-archive-d-shard-1 / Default-feature tests (Archive D 1/2)',
+    'test-archive-d-shard-1 / Default-feature tests (Archive D)',
   ],
-  'test-archive-d-shard-2': [
-    'test-archive-d-shard-2',
-    'test-archive-d-shard-2 / Default-feature tests (Archive D 2/2)',
+  'test-archive-e-shard-1': [
+    'test-archive-e-shard-1',
+    'test-archive-e-shard-1 / Default-feature tests (Archive E)',
   ],
 };
 const CI_NATIVE_JOB = 'Native Skia tests';
@@ -163,12 +194,13 @@ const CI_AUDITED_JOB_IDS = {
   'build-test-archive-b': 'build-test-archive-b',
   'build-test-archive-c': 'build-test-archive-c',
   'build-test-archive-d': 'build-test-archive-d',
+  'build-test-archive-e': 'build-test-archive-e',
   'resolve-nextest-duration-policy': 'resolve-nextest-duration-policy',
   'test-archive-a-shard-1': 'test-archive-a-shard-1',
   'test-archive-b-shard-1': 'test-archive-b-shard-1',
   'test-archive-c-shard-1': 'test-archive-c-shard-1',
   'test-archive-d-shard-1': 'test-archive-d-shard-1',
-  'test-archive-d-shard-2': 'test-archive-d-shard-2',
+  'test-archive-e-shard-1': 'test-archive-e-shard-1',
   lint: 'Lint (fmt, clippy, WASM check)',
   'native-skia-tests': CI_NATIVE_JOB,
   'frontend-unit-gates': CI_FRONTEND_JOBS[0],
@@ -179,12 +211,14 @@ const CODEQL_JOBS = {
   'javascript-typescript': 'Analyze (javascript-typescript)',
   python: 'Analyze (python)',
   rust: 'Analyze (rust)',
+  actions: 'Analyze (actions)',
 };
 
 function fullClassification(reason) {
   return {
     rust_required: 'true',
     frontend_mode: 'package',
+    frontend_canvas_required: 'true',
     render_required: 'true',
     native_skia_required: 'true',
     codeql_languages: CODEQL_LANGUAGE_ORDER.join(','),
@@ -208,6 +242,7 @@ function normalizeClassification(value, fallbackReason = 'classifier-unavailable
   const normalized = {
     rust_required: String(value.rust_required || ''),
     frontend_mode: String(value.frontend_mode || ''),
+    frontend_canvas_required: String(value.frontend_canvas_required || ''),
     render_required: String(value.render_required || ''),
     native_skia_required: String(value.native_skia_required || ''),
     codeql_languages: normalizedCodeqlLanguages(String(value.codeql_languages || '')),
@@ -218,6 +253,8 @@ function normalizeClassification(value, fallbackReason = 'classifier-unavailable
   if (
     !BOOLEAN_VALUES.has(normalized.rust_required)
     || !FRONTEND_MODES.has(normalized.frontend_mode)
+    || !BOOLEAN_VALUES.has(normalized.frontend_canvas_required)
+    || (normalized.frontend_canvas_required === 'true' && normalized.frontend_mode !== 'package')
     || !BOOLEAN_VALUES.has(normalized.render_required)
     || !BOOLEAN_VALUES.has(normalized.native_skia_required)
     || !CLASSIFICATION_STATUSES.has(normalized.classification_status)
@@ -229,6 +266,7 @@ function normalizeClassification(value, fallbackReason = 'classifier-unavailable
   }
   const fullAxes = normalized.rust_required === 'true'
     && normalized.frontend_mode === 'package'
+    && normalized.frontend_canvas_required === 'true'
     && normalized.render_required === 'true'
     && normalized.native_skia_required === 'true'
     && normalized.codeql_languages === CODEQL_LANGUAGE_ORDER.join(',');
@@ -266,6 +304,7 @@ function changesEnforcementSurface(files) {
     filename.startsWith('.github/workflows/')
     || filename.startsWith('.github/actions/')
     || filename === 'scripts/ci-impact-classifier.cjs'
+    || filename === 'scripts/frontend-canvas-gates.mjs'
     || filename === 'scripts/ci-impact-policy.cjs'
     || filename === 'scripts/ci-workflow-evidence.cjs'
     || filename === 'scripts/collect-postmerge-duration-data.mjs'
@@ -297,6 +336,14 @@ function isReviewReferencePath(filename) {
 
 function isAllowedReviewFile(file) {
   const normalized = normalizeFile(file);
+  if (normalized.previous_filename && (
+    !normalized.previous_filename.startsWith('mydocs/')
+    || RENDER_CONTRACT_DOC_PATHS.has(normalized.previous_filename)
+  )) return false;
+  if (normalized.filename === 'AGENTS.md' || normalized.filename === 'CLAUDE.md') {
+    return !normalized.previous_filename
+      && (normalized.status === 'added' || normalized.status === 'modified');
+  }
   if (
     normalized.filename.startsWith('mydocs/')
     && !RENDER_CONTRACT_DOC_PATHS.has(normalized.filename)
@@ -355,7 +402,10 @@ function selectReviewOnlyCandidate(commits, currentBaseSha) {
       expectedSha = sourceParentSha;
       continue;
     }
-    if (files.length === 0 || files.length >= 300) {
+    const filenames = files.map((file) => normalizeFile(file).filename);
+    if (files.length === 0 || files.length >= 3000
+      || filenames.some((filename) => !filename)
+      || new Set(filenames).size !== filenames.length) {
       return { eligible: false, reason: `unusable-file-list:${sha}`, candidateSha: '' };
     }
     if (files.every(isAllowedReviewFile)) {
@@ -432,6 +482,8 @@ function workflowRunMatchesPull(run, identity) {
   // GitHub can return an empty pull_requests array for fork runs. In that case the
   // repository + branch + exact SHA guards in selectLatestWorkflowRun remain the
   // authority. When association data exists, reject runs from another PR/base.
+  // 연결 PR의 head.sha는 이후 push에 맞춰 갱신된다. 실행 SHA는 아래 호출자의
+  // run.head_sha 검사로 확인하며 가변 PR 메타데이터와 중복 대조하지 않는다.
   if (pulls.length === 0) return true;
   return pulls.some((pull) => (
     Number(pull?.number || 0) === Number(identity.pullNumber || 0)
@@ -441,7 +493,6 @@ function workflowRunMatchesPull(run, identity) {
       || String(pull?.base?.sha || '') === String(identity.baseSha || '')
     )
     && String(pull?.head?.ref || '') === String(identity.headBranch || '')
-    && String(pull?.head?.sha || '') === String(identity.headSha || '')
   ));
 }
 
@@ -479,6 +530,7 @@ function encodeCodeqlLanguages(value) {
     'javascript-typescript': 'js',
     python: 'py',
     rust: 'rs',
+    actions: 'ac',
   })[language] || 'all').join(',');
 }
 
@@ -495,6 +547,7 @@ function statusDescription(policy) {
     `wf=${workflowBits}`,
     `rust=${classification.rust_required === 'true' ? '1' : '0'}`,
     `fe=${classification.frontend_mode}`,
+    `fc=${classification.frontend_canvas_required === 'true' ? '1' : '0'}`,
     `render=${classification.render_required === 'true' ? '1' : '0'}`,
     `skia=${classification.native_skia_required === 'true' ? '1' : '0'}`,
     `ql=${encodeCodeqlLanguages(classification.codeql_languages)}`,
@@ -513,7 +566,7 @@ function parseStatusDescription(description) {
     fields.set(key, value);
   }
   const expected = [
-    'v', 'cv', 'mode', 'rfp', 'wf', 'rust', 'fe', 'render', 'skia', 'ql', 'b',
+    'v', 'cv', 'mode', 'rfp', 'wf', 'rust', 'fe', 'fc', 'render', 'skia', 'ql', 'b',
   ];
   if (fields.size !== expected.length || expected.some((key) => !fields.has(key))) {
     throw new Error('policy status fields are incomplete');
@@ -531,9 +584,10 @@ function parseStatusDescription(description) {
   if (!/^[01]{3}$/.test(fields.get('wf'))) throw new Error('invalid workflow axes');
   if (!new Set(['0', '1']).has(fields.get('rust'))) throw new Error('invalid rust axis');
   if (!FRONTEND_MODES.has(fields.get('fe'))) throw new Error('invalid frontend axis');
+  if (!new Set(['0', '1']).has(fields.get('fc'))) throw new Error('invalid frontend Canvas axis');
   if (!new Set(['0', '1']).has(fields.get('render'))) throw new Error('invalid render axis');
   if (!new Set(['0', '1']).has(fields.get('skia'))) throw new Error('invalid skia axis');
-  if (!/^(none|all|(?:js|py|rs)(?:,(?:js|py|rs))*)$/.test(fields.get('ql'))) {
+  if (!/^(none|all|(?:js|py|rs|ac)(?:,(?:js|py|rs|ac))*)$/.test(fields.get('ql'))) {
     throw new Error('invalid CodeQL axis');
   }
   const languages = fields.get('ql').split(',');
@@ -771,6 +825,16 @@ function auditCi(policy, jobs) {
       frontendExpected[index],
     );
     if (failure) return failure;
+  }
+  if (policy.classification.frontend_canvas_required === 'true') {
+    const frontend = exactJob(byName, CI_FRONTEND_JOBS[1]).job;
+    for (const name of ['Build optimized WASM for frontend Canvas gates', 'Run frontend Canvas gates']) {
+      const selected = (frontend?.steps || []).filter(entry => entry.name === name);
+      if (selected.length === 1 && pendingEvidence(selected[0])) return `pending-step:${name}`;
+      if (selected.length !== 1 || selected[0].status !== 'completed' || selected[0].conclusion !== 'success') {
+        return `frontend-canvas-step-not-success:${name}`;
+      }
+    }
   }
   return '';
 }
@@ -1061,6 +1125,7 @@ function flatOutputs(policy, audit) {
     status_description: policy.status_description,
     rust_required: policy.classification.rust_required,
     frontend_mode: policy.classification.frontend_mode,
+    frontend_canvas_required: policy.classification.frontend_canvas_required,
     render_required: policy.classification.render_required,
     native_skia_required: policy.classification.native_skia_required,
     codeql_languages: policy.classification.codeql_languages,

@@ -1,5 +1,7 @@
 # @rhwp/editor
 
+> **0.9.2 배포 준비:** 최신 변경·기여자·지원 범위는 [릴리즈 노트](https://github.com/edwardkim/rhwp/blob/main/mydocs/release/release_notes_v0.9.2.md)를 참고하세요. 실제 설치 가능 버전은 해당 배포 채널에서 확인합니다.
+
 **알(R), 모두의 한글** — 3줄로 HWP 에디터를 웹 페이지에 임베드
 
 [![npm](https://img.shields.io/npm/v/@rhwp/editor)](https://www.npmjs.com/package/@rhwp/editor)
@@ -75,6 +77,10 @@ await studio.hwpctrl.batch(h => {
 const bytes = await studio.hwpctrl.exportBytes();
 
 await studio.hwpctrl.undo();       // 위 배치 전체가 undo 1스텝
+
+// 사용자 캐럿 자리에 누름틀 — HwpCtrl 커서는 화면 캐럿을 따라가지 않으므로 먼저 맞춘다
+await studio.hwpctrl.syncCursorFromCaret();   // {list, para, pos} 또는 null
+await studio.hwpctrl.call('CreateField', ['이름', '', '기안자']);
 studio.destroy();
 ```
 
@@ -85,6 +91,9 @@ studio.destroy();
 - **대화상자를 여는 커맨드는 기본 거절됩니다**(`{ok:false, reason:'needs-dialog'}`). 자동화가 그것을
   열면 사람이 누를 때까지 응답이 멈춥니다. 사용자가 앞에 있는 통합에서는
   `studio.commands.execute(id, params, { allowDialog: true })` 로 풉니다.
+  값을 매개변수로 다 받는 커맨드는 대화상자 없이 실행됩니다. 예를 들어 누름틀은
+  `studio.commands.execute('insert:field', { name: '기안자', guide: '이름', memo: '' })` 로
+  캐럿 위치에 바로 넣습니다(`editable`·`type:'clickhere'` 선택, 잘못된 값은 `reason:'threw'`).
 - **컨테이너 이동은 지원하지 않습니다.** iframe 을 다른 요소로 옮기면 브라우저가 문서를 재로드해
   편집 상태가 사라집니다. 화면상의 이동·숨김은 컨테이너 CSS 로 하고(`display:none` 은 상태를
   보존합니다), 정말 옮겨야 하면 `destroy()` 후 다시 만듭니다.
@@ -99,6 +108,16 @@ studio.destroy();
 ```bash
 cd rhwp-studio && npm run gate:bridge
 ```
+
+## PDF 가져오기 (0.9.2)
+
+0.9.2 Studio를 `viewerUrl`에 호스팅한 뒤 `loadFile(pdfBytes, 'input.pdf',
+{ suppressDialogs: false })`로 엽니다. PDF 설정·필요한 암호·쪽별 진행률과 취소는 Studio에서
+처리합니다. 사용자 응답을 기다리므로 필요하면 `createEditor`의 `requestTimeoutMs`를 늘립니다.
+이 값과 PDF Worker 시간 제한은 별개이며 `suppressDialogs`가 PDF 선택창을 없애지는 않습니다.
+이 패키지는 iframe wrapper이므로 패키지 업데이트와 호스팅 Studio 업데이트를 함께 진행합니다.
+[CLI·Rust·WASM·Worker 시작 예제](https://github.com/edwardkim/rhwp/blob/main/mydocs/manual/pdf_developer_onboarding.md)
+와 [English guide](https://github.com/edwardkim/rhwp/blob/main/mydocs/manual/pdf_developer_onboarding_EN.md)를 참고하세요.
 
 ## HWP 파일 로드
 
@@ -211,15 +230,32 @@ off();
 v1 target은 control·field·혼합 글자 서식이 없는 본문 문단 전체(최대 4,000 Unicode code point)로
 제한됩니다. apply 뒤 다른 편집이 있으면 agent revert는 실패합니다. `TRANSACTION_FAILED`와
 `RENDER_FAILED`에는 snapshot 복구 여부인 `error.recovered`가 포함됩니다. SHA 정규형과 오류 계약은
-[`document_agent_command.md`](https://github.com/edwardkim/rhwp/blob/devel/mydocs/tech/wasm_agent_surface/document_agent_command.md)를
+[`document_agent_command.md`](https://github.com/edwardkim/rhwp/blob/main/mydocs/tech/wasm_agent_surface/document_agent_command.md)를
 참조하세요.
 
-### editor.getPageSvg(page?)
+### 누름틀 진입·이탈 이벤트
 
-특정 페이지를 SVG 문자열로 렌더링합니다.
+사용자 캐럿이 누름틀에 들어가거나, 다른 누름틀로 옮기거나, 누름틀 밖으로 나오면 알림을 받습니다.
+같은 누름틀 안에서 움직이는 동안은 다시 오지 않습니다. 바깥 화면의 필드 패널에서 현재 누름틀을
+강조할 때 씁니다(`field-focus-events-v1`).
 
 ```javascript
-const svg = await editor.getPageSvg(0); // 첫 페이지
+const off = editor.onFieldChanged((event) => {
+  if (event.inField) console.log(event.name, event.guide, event.fieldId);
+  else console.log('누름틀 밖');
+});
+off();
+```
+
+### editor.getPageSvg(page?, options?)
+
+특정 페이지를 SVG 문자열로 렌더링합니다. `options.profile` 을 생략하면 편집 화면과 같은 렌더입니다.
+인쇄·PDF 용으로는 `{ profile: 'print' }` 를 넘기세요 — 빈 누름틀 안내문처럼 편집 화면에서만 보이는
+요소(#3375)가 빠집니다.
+
+```javascript
+const svg = await editor.getPageSvg(0);                          // 첫 페이지(화면)
+const printSvg = await editor.getPageSvg(0, { profile: 'print' }); // 인쇄용
 ```
 
 ### editor.getRendererDiagnostics(page?)
@@ -447,6 +483,60 @@ SDK 없이 스튜디오 페이지 안에서 직접 통합(포크/주입)하는 �
 ## 디버깅 도구 — rhwpDev
 
 iframe 안의 rhwp-studio에는 **개발 모드 전용 디버깅 헬퍼** `rhwpDev`가 내장되어 있습니다. 검색, 커서 이동, 문단 ID 점검 등을 콘솔에서 직접 호출할 수 있습니다.
+
+### 호스트가 쓰는 암호 보호 저장
+
+SDK의 `password-save-v1`으로 현재 보호 상태를 읽고, 편집 중인 리비전의 암호화 바이트를
+받을 수 있습니다. 같은 내보내기에서 생성된 `contentLoss` 보고서를 쓰기 전에 확인할 수
+있습니다. 호스트는 영속 쓰기가 성공한 후 반환된 식별자로 저장을 확정합니다.
+
+```js
+const state = await editor.getSaveProtectionState();
+const saved = await editor.exportPasswordProtectedDocument({
+  schemaVersion: 1,
+  format: 'hwpx',
+  password: await requestPassword(),
+  expectedDocumentEpoch: state.documentEpoch,
+  expectedChangeSeq: state.changeSeq,
+});
+
+await writeDocumentDurably(saved.bytes);
+await editor.acknowledgeHostSave({
+  schemaVersion: 1,
+  exportId: saved.exportId,
+  documentEpoch: saved.documentEpoch,
+  changeSeq: saved.changeSeq,
+  format: saved.format,
+  protection: saved.protection,
+  fileName: 'document.hwpx',
+});
+```
+
+`getSaveProtectionState()`는 마지막으로 확정된 `persistedProtection`과
+`requiresPasswordForSave`, 현재 `loadedFormat`(`hwp3`, `hwp5`, `hwpx`), 문서 세대와
+편집 순번을 반환합니다. `format: 'hwp'`는 HWP5 바이트를 생성합니다. HWP3 입력에도
+같은 HWP5 변환이 적용됩니다. 새 암호는 JavaScript 문자열 길이 5 이상, UTF-8 4096바이트
+이하여야 합니다. 저장이 확정된 뒤에도 다음 내보내기에는 암호를 다시 전달해야 합니다.
+
+내보내기만으로는 dirty와 자동복구 draft가 유지됩니다. 쓰기 실패나 취소 시 확인 호출을
+생략하세요. 문서 교체나 추가 편집이 있었다면 `STALE_SAVE_REVISION` 오류가 반환됩니다.
+문서를 여는 중에는 `DOCUMENT_OPEN_PENDING`이 반환되므로 열기가 끝난 뒤 상태를 다시
+조회합니다. 가장 최근에 성공한 암호 내보내기 한 건을 한 번 확정할 수 있습니다. 같은
+Studio 세션에서 내보내기부터 쓰기와 확인까지 순서대로 처리하세요. 일치하는 확인이
+들어오면 보호 상태와 선택적 파일명을 갱신하고 저장된 리비전의 dirty와 draft를 정리합니다.
+평문 호스트 저장은 기존 `notifySaved(fileName?)`를 사용합니다.
+
+암호 보호 메서드 세 개는 `rhwp-connect`와 `rhwp-connected`에서
+`password-save-v1`을 협상한 MessagePort에서 사용할 수 있습니다. 구버전 연결에서는
+`UNSUPPORTED_CAPABILITY`가 반환되며, 레거시 window 요청은
+`UNSUPPORTED_TRANSPORT`로 거부됩니다. HTTP(S) iframe의 연결은 기존 부모 창과 정확한
+origin으로 제한됩니다. custom-scheme WebView는 최상위 Studio 창 본인이
+`transferable-array-buffer`와 `password-save-v1`을 협상하고 같은 창에 MessagePort를
+전달할 수 있습니다. window 연결 메시지에는 handshake 정보만 포함하고 이후 요청은
+확정된 port로 보냅니다.
+
+Studio는 암호를 요청 범위에서 사용하며 장기 상태, 응답, 진단, DOM, URL, 저장소에
+기록하지 않습니다. JavaScript와 WASM의 문자열 메모리를 완전히 지운다는 보장은 없습니다.
 
 ### 접근 방법
 

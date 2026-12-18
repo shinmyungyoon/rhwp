@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { HostFontSource, type HostFontProvider, type HostFontSnapshot } from '../src/core/host-font-provider.ts';
-import { setHostFontProvider, prepareHostFontCatalog, resolveRendererLocalFont, resolveLocalFont,
+import { setHostFontProvider, prepareHostFontCatalog, resolveRendererLocalFont, resolveRendererLocalFontCandidates, resolveLocalFont,
   loadRendererLocalFont, getLocalFontState } from '../src/core/local-fonts.ts';
 import { fontFamilyChainForDisplay } from '../src/core/font-substitution.ts';
-import { collectHostFontRequests } from '../src/core/host-font-requests.ts';
-import type { PageLayerTree } from '../src/core/types.ts';
+import { collectHostFontRequests, collectDocumentCanvasKitFontUsage, resolveDocumentCanvasKitFontUsage, resolveDocumentCanvasKitFontFamilies } from '../src/core/host-font-requests.ts';
+import type { LayerEquationLayoutBox, PageLayerTree } from '../src/core/types.ts';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -139,6 +139,121 @@ test('paint requests preserve weight and only read the selected faces', async ()
   } finally { await setHostFontProvider(null); }
 });
 
+test('#8109 document substitute candidates reach preparation without changing other source requirements', async () => {
+  const f = fixture();
+  const bounds = { x: 0, y: 0, width: 200, height: 100 };
+  const tree: PageLayerTree = { pageWidth: 200, pageHeight: 100,
+    root: { kind: 'leaf', bounds, ops: [
+      { type: 'textRun', text: 'fallback', bbox: bounds, style: { fontFamily: 'Missing Source, "Host Only"', bold: true } },
+      { type: 'textRun', text: 'original', bbox: bounds, style: { fontFamily: 'Missing Source' } },
+      { type: 'textRun', text: 'primary', bbox: bounds, style: { fontFamily: '"Host Only", Missing Source' } },
+      { type: 'footnoteMarker', text: '1)', bbox: bounds, fontFamily: 'Missing Marker, "Host Only"' },
+    ] } };
+  try {
+    await setHostFontProvider(f.provider);
+    assert.deepEqual(collectHostFontRequests(tree).map(record => record.hostReference?.face.id), ['bold', 'regular']);
+    assert.deepEqual(resolveDocumentCanvasKitFontFamilies(['Missing Source', 'Unrelated', 'Host Only'], [tree]),
+      ['Host Only', 'Missing Source', 'Unrelated']);
+    assert.equal(tree.root.kind === 'leaf' && tree.root.ops[0].type === 'textRun'
+      ? tree.root.ops[0].style?.fontFamily : null, 'Missing Source, "Host Only"', 'source declaration stays intact');
+    assert.equal(f.reads(), 0, 'metadata selection does not read font programs');
+    const usage = collectDocumentCanvasKitFontUsage([tree, tree]);
+    assert.equal(usage.length, 4, 'repeated runs/pages share family/style declarations');
+    await setHostFontProvider(null);
+    assert.deepEqual(resolveDocumentCanvasKitFontUsage(['Missing Source', 'Unrelated', 'Host Only'], usage),
+      ['Missing Source', 'Unrelated', 'Host Only'], 'a detached provider cannot survive in a cached face choice');
+    await setHostFontProvider(f.provider);
+    assert.deepEqual(resolveDocumentCanvasKitFontUsage(['Missing Source', 'Unrelated', 'Host Only'], usage),
+      ['Host Only', 'Missing Source', 'Unrelated'], 'the same declarations resolve a newly available provider');
+
+  } finally { await setHostFontProvider(null); }
+});
+
+test('paint requests prepare declared family fallbacks with the same style and no duplicate reads', async () => {
+  const f = fixture();
+  f.replace({ revision: 'family-chain', faces: [...f.snapshot().faces, {
+    id: 'fallback', family: 'Host Fallback', fullName: 'Host Fallback Bold',
+    postscriptName: 'HostFallback-Bold', style: 'Bold', weight: 700, slant: 'normal',
+  }] });
+  const bounds = { x: 0, y: 0, width: 200, height: 100 };
+  const tree: PageLayerTree = { pageWidth: 200, pageHeight: 100,
+    root: { kind: 'leaf', bounds, ops: [{ type: 'textRun', text: '․', bbox: bounds,
+      style: { fontFamily: '"Host Only", "Host Fallback", "Host Only", "Unavailable"', bold: true },
+    }] } };
+  try {
+    await setHostFontProvider(f.provider);
+    const records = collectHostFontRequests(tree);
+    assert.deepEqual(records.map(record => record.hostReference?.face.id), ['bold', 'fallback']);
+    assert.equal(f.reads(), 0, 'enumeration must remain metadata-only');
+  } finally { await setHostFontProvider(null); }
+});
+
+test('Hancom equation glyphs request their actual regular host face without reading bytes', async () => {
+  const f = fixture();
+  const equationFace = { id: 'equation', family: 'HyhwpEQ', fullName: 'HyhwpEQ',
+    postscriptName: 'HyhwpEQ', style: 'Regular', weight: 400, slant: 'normal' as const };
+  f.replace({ ...f.snapshot(), faces: [...f.snapshot().faces, equationFace] });
+  const bounds = { x: 0, y: 0, width: 200, height: 100 };
+  const glyph: LayerEquationLayoutBox = { ...bounds, baseline: 10,
+    kind: { type: 'hancomGlyphs', glyphs: '1', positions: [0], baselineShift: 0 } };
+  const root: LayerEquationLayoutBox = { ...bounds, baseline: 10,
+    kind: { type: 'row', children: [glyph] } };
+  const plain: LayerEquationLayoutBox = { ...bounds, baseline: 10,
+    kind: { type: 'number', text: '1' } };
+  const tree: PageLayerTree = { pageWidth: 200, pageHeight: 100,
+    root: { kind: 'leaf', bounds, ops: [
+      { type: 'equation', bbox: bounds, layoutBox: root },
+      { type: 'equation', bbox: bounds, layoutBox: glyph },
+    ] } };
+  try {
+    await setHostFontProvider(f.provider);
+    const requests = collectHostFontRequests(tree);
+    assert.equal(requests.length, 1, 'the same equation face is prepared once');
+    assert.equal(requests[0].hostReference?.face.id, 'equation');
+    assert.equal(f.reads(), 0, 'request collection is metadata only');
+    const name: LayerEquationLayoutBox = { ...bounds, baseline: 10,
+      kind: { type: 'hancomGlyphs', glyphs: 'lim', positions: [0, 5, 10], baselineShift: 0 } };
+    const limit: LayerEquationLayoutBox = { ...bounds, baseline: 10,
+      kind: { type: 'limit', isUpper: false, name } };
+    tree.root = { kind: 'leaf', bounds, ops: [
+      { type: 'equation', bbox: bounds, layoutBox: limit },
+    ] };
+    assert.equal(collectHostFontRequests(tree)[0]?.hostReference?.face.id, 'equation',
+      '첨자가 없는 극한도 이름이 소비하는 실제 face를 요청한다');
+    assert.equal(f.reads(), 0, '이름의 요청 수집도 글꼴 바이트를 읽지 않는다');
+    tree.root = { kind: 'leaf', bounds, ops: [
+      { type: 'equation', bbox: bounds, layoutBox: plain },
+      { type: 'equation', bbox: bounds, svgContent: '<svg/>' },
+    ] };
+    assert.equal(collectHostFontRequests(tree).length, 0, 'other equation paint paths do not consume HyhwpEQ');
+  } finally { await setHostFontProvider(null); }
+});
+
+test('서로 다른 한컴 수식 face를 같은 페이지에서 각각 준비하고 기본 face도 보존한다', async () => {
+  const f = fixture();
+  const faces = ['HyhwpEQ', 'HancomEQN'].map((family, index) => ({
+    id: `equation-${index}`, family, fullName: family, postscriptName: family,
+    style: 'Regular', weight: 400, slant: 'normal' as const,
+  }));
+  f.replace({ ...f.snapshot(), faces: [...f.snapshot().faces, ...faces] });
+  const bounds = { x: 0, y: 0, width: 200, height: 100 };
+  const glyph = (fontFamily?: string): LayerEquationLayoutBox => ({
+    ...bounds, baseline: 10,
+    kind: { type: 'hancomGlyphs', fontFamily, glyphs: '\ue007', positions: [0], baselineShift: 0 },
+  });
+  const tree: PageLayerTree = { pageWidth: 200, pageHeight: 100,
+    root: { kind: 'leaf', bounds, ops: [{ type: 'equation', bbox: bounds,
+      layoutBox: { ...bounds, baseline: 10,
+        kind: { type: 'fraction', numer: glyph('HancomEQN'), denom: glyph() } },
+    }] } };
+  try {
+    await setHostFontProvider(f.provider);
+    const requests = collectHostFontRequests(tree);
+    assert.deepEqual(requests.map(r => r.hostReference?.face.id).sort(), ['equation-0', 'equation-1']);
+    assert.equal(f.reads(), 0, '실제 글꼴 바이트를 읽기 전에 두 face를 식별한다');
+  } finally { await setHostFontProvider(null); }
+});
+
 test('detaching during enumeration discards the late catalog and stops notifications', async () => {
   const f = fixture(); const source = new HostFontSource();
   const catalog = deferred<HostFontSnapshot>();
@@ -195,5 +310,147 @@ test('italic runs can select an unambiguous oblique face when no italic face exi
     f.provider.getSnapshot = async () => ({ revision: 'ambiguous', faces: [oblique, { ...oblique, id: 'duplicate' }] });
     f.change(); await prepareHostFontCatalog();
     assert.equal(resolveRendererLocalFont('Host Only', { weight: 400, slant: 'italic' }), null);
+    assert.deepEqual(resolveRendererLocalFontCandidates('Host Only', { weight: 400, slant: 'italic' }), [],
+      '같은 PostScript 식별자의 모호한 중복은 분할 face로 판단하지 않는다');
+  } finally { await setHostFontProvider(null); }
+});
+
+
+test('일반 글리프 대체 face를 준비해도 문서의 주 글꼴 가용성을 바꾸지 않는다', async () => {
+  const f = fixture();
+  const emoji = { ...f.snapshot().faces[0], id: 'emoji', family: 'Segoe UI Emoji',
+    fullName: 'Segoe UI Emoji', postscriptName: 'SegoeUIEmoji', aliases: [] };
+  f.replace({ ...f.snapshot(), faces: [...f.snapshot().faces, emoji] });
+  const bounds = { x: 0, y: 0, width: 200, height: 100 };
+  const tree: PageLayerTree = { pageWidth: 200, pageHeight: 100,
+    root: { kind: 'leaf', bounds, ops: [
+      { type: 'textRun', text: '🦦나나끝', bbox: bounds, style: { fontFamily: 'Host Only' } },
+      { type: 'textRun', text: '앞😀뒤', bbox: bounds, style: { fontFamily: 'Host Only' } },
+      { type: 'textRun', text: '미등록', bbox: bounds, style: { fontFamily: 'Missing Source' } },
+    ] } };
+  try {
+    await setHostFontProvider(f.provider);
+    assert.deepEqual(collectHostFontRequests(tree).map(record => record.hostReference?.face.id), ['regular', 'emoji']);
+    assert.equal(f.reads(), 0, '중복 없는 메타데이터 준비는 프로그램을 미리 읽지 않는다');
+    assert.deepEqual(resolveDocumentCanvasKitFontFamilies(['Host Only', 'Missing Source'], [tree]),
+      ['Host Only', 'Missing Source'], '글리프 대체 face로 미등록 주 글꼴을 등록된 것처럼 처리하지 않는다');
+  } finally { await setHostFontProvider(null); }
+});
+
+test('layout participation is explicit and scoped to the provider connection', async () => {
+  const f = fixture();
+  const source = new HostFontSource();
+  await source.setProvider(f.provider);
+  assert.equal(source.layoutEnabled, false);
+  await source.setProvider(f.provider, { layout: true });
+  assert.equal(source.layoutEnabled, true);
+  f.replace({ ...f.snapshot(), revision: 'next' });
+  await source.ready();
+  assert.equal(source.layoutEnabled, true);
+  await source.setProvider(f.provider);
+  assert.equal(source.layoutEnabled, false);
+  await source.setProvider(f.provider, { layout: true });
+  await source.setProvider(null, { layout: true });
+  assert.equal(source.layoutEnabled, false);
+});
+
+test('layout consumers reuse the same selected bytes until the provider generation changes', async () => {
+  const f = fixture();
+  const source = new HostFontSource();
+  await source.setProvider(f.provider, { layout: true });
+  const reference = source.references()[0];
+  await source.read(reference);
+  await source.read(reference);
+  assert.equal(f.reads(), 1);
+  f.replace({ ...f.snapshot(), revision: 'next' });
+  await source.ready();
+  assert.equal(await source.read(reference), null);
+  await source.read(source.references()[0]);
+  assert.equal(f.reads(), 2);
+  await source.setProvider(f.provider, { layout: false });
+  const legacy = source.references()[0];
+  await source.read(legacy);
+  await source.read(legacy);
+  assert.equal(f.reads(), 4);
+});
+
+test('declared host programs keep file identity and reject results from a replaced connection', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { createHash } = await import('node:crypto');
+  const { prepareDeclaredHostFontPrograms } = await import('../src/core/declared-host-font-programs.ts');
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'FontFace');
+  const fixtureBytes = readFileSync(new URL('../../tests/fixtures/fonts/RHWPBitmapSvgGlyphSmoke.ttf', import.meta.url));
+  const bytes = Uint8Array.from(fixtureBytes).buffer;
+  const sha = createHash('sha256').update(fixtureBytes).update(new Uint8Array(4)).digest('hex');
+  Object.defineProperty(globalThis, 'FontFace', {
+    configurable: true, value: class { async load() { return this; } },
+  });
+  const f = fixture();
+  f.provider.readFace = async () => ({ bytes, faceIndex: 0 });
+  const plan = { environmentId: null, requests: [
+    { source: '호스트전용', primary: ['호스트전용'], substitute: [] },
+  ] };
+  try {
+    await setHostFontProvider(f.provider, { layout: true });
+    const result = await prepareDeclaredHostFontPrograms(plan, () => true);
+    assert.equal(result.programs.length, 1);
+    assert.equal(result.programs[0].programId, sha);
+    assert.equal(result.programs[0].family, '호스트전용');
+    assert.equal(result.programs[0].trueType, true);
+    assert.equal(result.programs[0].openTypeCff, false);
+    assert.deepEqual((await prepareDeclaredHostFontPrograms({
+      ...plan, embeddedFamilies: ['호스트전용'],
+    }, () => true)).programs, []);
+    const regular = f.snapshot().faces[0];
+    f.replace({ revision: 'split-programs', faces: [regular, {
+      ...regular, id: 'split-second', postscriptName: 'HostOnly-Second', fullName: 'Host Only Second',
+    }] });
+    const split = await prepareDeclaredHostFontPrograms(plan, () => true);
+    assert.equal(split.programs.length, 1, 'one query has one declared identity even with split face coverage');
+    assert.equal(split.programs[0].programId, sha);
+    const slow = deferred<{ bytes: ArrayBuffer }>();
+    f.provider.readFace = () => slow.promise;
+    await setHostFontProvider(f.provider, { layout: true });
+    const preparing = prepareDeclaredHostFontPrograms(plan, () => true);
+    await new Promise(resolve => setImmediate(resolve));
+    await setHostFontProvider(null);
+    slow.resolve({ bytes });
+    assert.deepEqual((await preparing).programs, []);
+  } finally {
+    await setHostFontProvider(null);
+    if (original) Object.defineProperty(globalThis, 'FontFace', original);
+    else Reflect.deleteProperty(globalThis, 'FontFace');
+  }
+});
+
+// 관계형: OS 글꼴·고정 좌표 없이 실제 family/style 후보의 준비 소유와 중복 제거를 보호한다.
+test('같은 family/style 분할 프로그램은 단일 선택을 강제하지 않고 모두 준비한다', async () => {
+  let reads = 0;
+  const faces: HostFontSnapshot['faces'] = [
+    { id: 'latin', family: 'Original Split', fullName: 'Original Split Latin',
+      postscriptName: 'OriginalSplit-Latin', style: 'Regular', weight: 400, slant: 'normal', aliases: ['원본나눔'] },
+    { id: 'hangul', family: 'Original Split', fullName: 'Original Split Hangul',
+      postscriptName: 'OriginalSplit-Hangul', style: 'Regular', weight: 400, slant: 'normal', aliases: ['원본나눔'] },
+    { id: 'bold', family: 'Original Split', fullName: 'Original Split Bold',
+      postscriptName: 'OriginalSplit-Bold', style: 'Bold', weight: 700, slant: 'normal', aliases: ['원본나눔'] },
+  ];
+  const provider: HostFontProvider = {
+    getSnapshot: async () => ({ revision: 'split-1', faces }),
+    readFace: async () => { reads++; return null; },
+    subscribe: () => () => {},
+  };
+  const bounds = { x: 0, y: 0, width: 200, height: 50 };
+  const run = (bold: boolean) => ({ type: 'textRun' as const, bbox: bounds, text: '한A', baseline: 12,
+    style: { fontFamily: '"원본나눔"', fontSize: 12, color: '#000000', bold } });
+  const tree: PageLayerTree = { pageWidth: 200, pageHeight: 100,
+    root: { kind: 'leaf', bounds, ops: [run(false), run(false), run(true)] } };
+  try {
+    await setHostFontProvider(provider);
+    assert.equal(resolveRendererLocalFont('원본나눔', { weight: 400, slant: 'normal' }), null,
+      '분할 프로그램 중 임의의 한 개를 고르지 않는다');
+    const ids = collectHostFontRequests(tree).map(record => record.hostReference?.face.id);
+    assert.deepEqual(ids, ['latin', 'hangul', 'bold'],
+      '같은 style의 원본 두 프로그램과 실제 굵은 슬롯을 함께 준비한다');
+    assert.equal(reads, 0, '준비 목록 수집은 실제 글꼴 바이트를 읽지 않는다');
   } finally { await setHostFontProvider(null); }
 });

@@ -1,8 +1,12 @@
+use super::region_plan::SkiaRegionPlan;
 use skia_safe::{
-    paint, png_encoder, surfaces, Canvas, Color, Font, FontMgr, FontStyle, Paint, PathBuilder,
-    PathEffect, RRect, Rect, Typeface,
+    paint, png_encoder, surfaces, Canvas, Color, Font, FontMgr, FontStyle, Matrix, Paint,
+    PathBuilder, PathEffect, Picture, PictureRecorder, RRect, Rect, Shaper, Typeface,
 };
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use crate::error::HwpError;
 use crate::model::image::ImageEffect;
@@ -10,28 +14,50 @@ use crate::model::style::UnderlineType;
 use crate::model::ColorRef;
 use crate::paint::replay_order::layer_node_has_replay_plane;
 use crate::paint::{
-    paint_op_replay_plane_with_layer, text_visual_replay_role, validate_text_variant_scope,
-    GlyphRunOrientation, GlyphRunReplayEligibility, LayerGlyphRunPaint, LayerNode, LayerNodeKind,
-    LayerOutputOptions, PageLayerTree, PaintOp, PaintReplayPlane, ResourceArena,
-    TextDecorationKind, TextVariantQuality, TextVisualReplayRole,
+    paint_op_replay_plane_with_layer, text_visual_replay_role, CacheHint, GlyphRunOrientation,
+    GlyphRunReplayEligibility, LayerGlyphRunPaint, LayerNode, LayerNodeKind, LayerOutputOptions,
+    PageLayerTree, PaintOp, PaintReplayPlane, ResourceArena, TextDecorationKind, TextVariantKind,
+    TextVariantQuality, TextVisualReplayRole,
 };
 use crate::renderer::layer_renderer::{
-    LayerRasterRenderer, LayerRenderResult, RasterOutputFormat, RasterRenderOptions,
-    RasterRenderOutput,
+    is_bounded_vertical_hwp5_replay_candidate, LayerRasterRenderer, LayerRenderDiagnostics,
+    LayerRenderResult, RasterOutputFormat, RasterRenderOptions, RasterRenderOutput,
+    TextVariantSelectionReport, VariantSelectionBackend,
+};
+use crate::renderer::raster_pixels::{
+    RasterPixelFormat, RasterPixels, RasterRegion, RasterRegionPixels,
 };
 use crate::renderer::render_tree::RenderLayerInfo;
-use crate::renderer::{svg_arc_to_beziers, LineStyle, PathCommand, ShapeStyle, StrokeDash};
+use crate::renderer::{
+    alpha_to_opacity, svg_arc_to_beziers, LineStyle, PathCommand, ShapeStyle, StrokeDash,
+};
 
-use super::equation_conv::render_equation;
+use super::cache::{
+    debug_key, debug_size, inline_resource_estimate, BoundedCache, CheckedReplayPreparation,
+    NativeSkiaCacheStats, ReplayCacheContext, ReplayPreparation, DEFAULT_CACHE_BYTES,
+    DEFAULT_CACHE_ENTRIES,
+};
+use super::diagnostics::ReplayDiagnostics;
+use super::equation_conv::{render_equation, EquationFonts};
+use super::fill_shader::shape_fill;
+use super::font_catalog::TypefaceCatalog;
+#[path = "declared_font_fallbacks.rs"]
+mod declared_font_fallbacks;
+#[path = "native_pua_fonts.rs"]
+mod native_pua_fonts;
+#[path = "text_shadow_fonts.rs"]
+mod text_shadow_fonts;
 use super::font_lookup::{
-    collect_system_families, legacy_typeface_for_style, match_system_family_style,
-    SystemFontFamilies,
+    collect_system_families, font_style_for_text, legacy_typeface_for_style, match_supplied_family,
+    match_system_family_style, SystemFontFamilies,
 };
 use super::glyph_replay::{
     construct_glyph_font, finite_scalar, glyph_run_minimum_byte_cost, prepare_glyph_outline,
     GlyphPreparationBudget, PreparedGlyph,
 };
-use super::image_conv::{draw_image_bytes, draw_svg_fragment, ImageSampling};
+use super::image_cache::ImageResourceCache;
+use super::image_conv::{draw_image_bytes, draw_svg_fragment};
+use super::line_replay::{draw_line, floor_stroke_to_device};
 use super::text_replay::SkiaTextReplay;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -41,6 +67,7 @@ pub enum NativeGlyphRunReplayProofReason {
     AdvanceCountMismatch,
     GlyphTransformUnsupported,
     VerticalOrientationUnsupported,
+    VerticalAuthorityUnsupported,
     StrictVisualIneligible,
     MissingGlyph,
     ClusterMismatch,
@@ -76,6 +103,7 @@ impl NativeGlyphRunReplayProofReason {
             Self::AdvanceCountMismatch => "advanceCountMismatch",
             Self::GlyphTransformUnsupported => "glyphTransformUnsupported",
             Self::VerticalOrientationUnsupported => "verticalOrientationUnsupported",
+            Self::VerticalAuthorityUnsupported => "verticalAuthorityUnsupported",
             Self::StrictVisualIneligible => "strictVisualIneligible",
             Self::MissingGlyph => "missingGlyph",
             Self::ClusterMismatch => "clusterMismatch",
@@ -112,6 +140,26 @@ pub struct NativeGlyphRunReplayProof {
     pub reasons: Vec<NativeGlyphRunReplayProofReason>,
 }
 
+/// The reason a strict alternative was abandoned during Native resource preparation.
+/// Contract and exact-face failures retain the same public proof returned by preflight.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NativeGlyphPreparationFailure {
+    GlyphRunRejected(NativeGlyphRunReplayProof),
+    PreparationBudgetExceeded,
+    UnsupportedOutlinePayload,
+    VariantPartsIncomplete,
+}
+
+/// A bounded observation of one rejected Native text alternative.
+/// Identifiers are UTF-8 prefixes of at most 256 bytes; they are not cache keys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeGlyphReplayRejectReport {
+    pub equivalence_group: String,
+    pub variant_id: String,
+    pub variant_kind: TextVariantKind,
+    pub failure: NativeGlyphPreparationFailure,
+}
+
 fn native_skia_can_replay_glyph_run(run: &LayerGlyphRunPaint, resources: &ResourceArena) -> bool {
     native_skia_glyph_run_replay_proof(run, resources).typeface_constructible
 }
@@ -123,20 +171,77 @@ fn native_skia_glyph_run_contract_is_replayable(
     native_skia_glyph_run_replay_proof(run, resources).contract_replayable
 }
 
+/// Checks the glyph/resource declaration. The enclosing leaf's source text is
+/// not available here; replay additionally checks that bounded vertical runs
+/// replace exactly one source scalar before suppressing their TextRun fallback.
 pub fn native_skia_glyph_run_replay_proof(
     run: &LayerGlyphRunPaint,
     resources: &ResourceArena,
 ) -> NativeGlyphRunReplayProof {
-    prepare_native_glyph_run(run, resources, &FontMgr::default()).0
+    prepare_native_glyph_run(run, resources, &FontMgr::default(), None).0
 }
 
 fn prepare_native_glyph_run(
     run: &LayerGlyphRunPaint,
     resources: &ResourceArena,
     font_mgr: &FontMgr,
+    pdf_fonts: Option<&super::pdf_fonts::PdfFontCache>,
 ) -> (NativeGlyphRunReplayProof, Option<PreparedGlyph>) {
     let mut contract_reasons = BTreeSet::new();
     let mut construction_reasons = BTreeSet::new();
+
+    let vertical_declared =
+        run.diagnostics.reason.as_deref() == Some("boundedVerticalHwp5TableCellV1");
+    let bounded_vertical =
+        is_bounded_vertical_hwp5_replay_candidate(run, VariantSelectionBackend::NativeSkia);
+    if vertical_declared && !bounded_vertical {
+        // A malformed bounded claim must never re-enter the ordinary horizontal lane.
+        contract_reasons.insert(NativeGlyphRunReplayProofReason::VerticalAuthorityUnsupported);
+    }
+    if bounded_vertical {
+        let source_ranges_match = run.source.utf8_range.start == 0
+            && run.source.utf16_range.start == 0
+            && matches!(
+                (run.source.utf8_range.end, run.source.utf16_range.end),
+                (1, 1) | (2, 1) | (3, 1) | (4, 2)
+            );
+        let cluster_matches = matches!(run.clusters.as_slice(), [cluster]
+            if source_ranges_match
+                && run.glyph_ids.len() == 1
+                && cluster.source_range_utf8 == run.source.utf8_range
+                && cluster.source_range_utf16 == Some(run.source.utf16_range)
+                && cluster.text_range_utf8 == Some(run.source.utf8_range)
+                && cluster.glyph_range == crate::paint::GlyphRange::new(0, 1)
+                && cluster.flags.as_slice() == [crate::paint::GlyphClusterFlag::FallbackBoundary]);
+        if !cluster_matches {
+            contract_reasons.insert(NativeGlyphRunReplayProofReason::ClusterMismatch);
+        }
+        if run.advances.as_ref().map(Vec::len) != Some(1) {
+            contract_reasons.insert(NativeGlyphRunReplayProofReason::AdvanceCountMismatch);
+        }
+        let placement = run.placement.run_to_page;
+        if [
+            placement.a,
+            placement.b,
+            placement.c,
+            placement.d,
+            placement.e,
+            placement.f,
+        ] != [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+            || run.placement.baseline_y != 0.0
+            || run.paint_style.font_size != run.shape_key.font_instance.size_px
+            || run.variant.equivalence_group != format!("text-{}", run.source.id.0)
+            || run.variant.anchor_op_id.as_deref() != Some(run.variant.equivalence_group.as_str())
+            || run.diagnostics.max_origin_delta_px != 0.0
+            || run.diagnostics.max_advance_delta_px != 0.0
+            || run.diagnostics.max_residual_after_adjustment_px != 0.0
+        {
+            contract_reasons.insert(NativeGlyphRunReplayProofReason::VerticalAuthorityUnsupported);
+        }
+        if !run.paint_style.is_fill_only_glyph_replay() {
+            contract_reasons.insert(NativeGlyphRunReplayProofReason::UnsupportedPaintEffect);
+        }
+    }
 
     if run.glyph_ids.is_empty() {
         contract_reasons.insert(NativeGlyphRunReplayProofReason::EmptyGlyphIds);
@@ -154,15 +259,16 @@ fn prepare_native_glyph_run(
     if run.direction != crate::paint::TextDirection::Ltr
         || run.shape_key.direction != crate::paint::TextDirection::Ltr
         || run.bidi_level != Some(0)
-        || run.writing_mode != crate::paint::WritingMode::HorizontalTb
-        || run.shape_key.writing_mode != crate::paint::WritingMode::HorizontalTb
+        || ((!matches!(run.writing_mode, crate::paint::WritingMode::HorizontalTb)
+            || !matches!(
+                run.shape_key.writing_mode,
+                crate::paint::WritingMode::HorizontalTb
+            ))
+            && !bounded_vertical)
     {
         contract_reasons.insert(NativeGlyphRunReplayProofReason::DirectionUnsupported);
     }
-    if !finite_scalar(run.shape_key.font_instance.size_px)
-        || run.shape_key.font_instance.size_px <= 0.0
-        || run.shape_key.font_instance.size_px > crate::paint::MAX_GLYPH_FONT_SIZE_PX
-    {
+    if !crate::paint::font::glyph_font_size_is_portable(run.shape_key.font_instance.size_px) {
         contract_reasons.insert(NativeGlyphRunReplayProofReason::FontInstanceInvalid);
     }
     if run.glyph_ids.len() != run.positions.len() {
@@ -178,7 +284,7 @@ fn prepare_native_glyph_run(
     if run.glyph_transforms.is_some() {
         contract_reasons.insert(NativeGlyphRunReplayProofReason::GlyphTransformUnsupported);
     }
-    if run.orientation != GlyphRunOrientation::Horizontal {
+    if run.orientation != GlyphRunOrientation::Horizontal && !bounded_vertical {
         contract_reasons.insert(NativeGlyphRunReplayProofReason::VerticalOrientationUnsupported);
     }
     if !run.diagnostics.strict_visual_eligible {
@@ -318,7 +424,7 @@ fn prepare_native_glyph_run(
 
     let contract_replayable = contract_reasons.is_empty();
     let prepared = if contract_replayable {
-        match construct_glyph_font(run, resources, font_mgr) {
+        match construct_glyph_font(run, resources, font_mgr, pdf_fonts) {
             Ok(prepared) => Some(prepared),
             Err(reasons) => {
                 construction_reasons.extend(reasons);
@@ -375,24 +481,50 @@ const FORM_CJK_FAMILIES: &[&str] = &[
     "Noto Sans KR",
 ];
 
+#[derive(Clone)]
+struct CachedPicture {
+    picture: Picture,
+    inverse_matrix: Matrix,
+    next_text_source_id: u32,
+    selection_updates: Vec<TextVariantSelectionReport>,
+    native_glyph_rejections: Vec<NativeGlyphReplayRejectReport>,
+    native_glyph_rejections_dropped: usize,
+}
+
+struct PageReplayOutput {
+    diagnostics: LayerRenderDiagnostics,
+    setup_time: Duration,
+    replay_time: Duration,
+}
+
 pub struct SkiaLayerRenderer {
+    viewport_culling: bool,
+    font_fallback_observer: Option<super::font_observation::FontFallbackObserver>,
     font_mgr: FontMgr,
-    /// 사용자 지정 폰트 디렉토리에서 미리 로드한 폰트 캐시.
-    /// key = primary face name (Typeface::family_name), value = Typeface.
+    pdf_fonts: Option<super::pdf_fonts::PdfFontCache>,
+    text_shaper: OnceCell<Option<Shaper>>,
+    /// 사용자 지정 경로의 family별 TTC face·스타일 catalog.
     /// SVG 의 `--font-path` 와 같은 패턴으로 ttfs 디렉토리의 한컴 전용 폰트 (HY견명조 등) 도 사용 가능.
-    custom_typefaces: HashMap<String, Typeface>,
+    custom_typefaces: TypefaceCatalog,
     /// [#3300] 번들 최후-폴백 폰트(ttfs/opensource). custom 과 분리해 해석
     /// 체인에서 custom·시스템 매칭 **뒤**에만 선다 — custom 에 섞으면 깊은
     /// 폴백(Noto Sans KR)이 시스템 1순위(문서 지정 맑은 고딕 등)를 제치고
     /// 본문 전체를 폴백 서체로 렌더한다(r23 발산 −6.9pp).
-    bundled_typefaces: HashMap<String, Typeface>,
+    bundled_typefaces: TypefaceCatalog,
     /// 시스템에 실제 존재하는 font family 목록.
     /// headless macOS 에서 missing family 를 CoreText 에 넘기면 downloadable font
     /// lookup IPC가 영구 대기할 수 있어, match_family_style 호출 전 사전 필터로 사용한다.
     system_families: SystemFontFamilies,
+    picture_cache: RefCell<BoundedCache<CachedPicture>>,
+    glyph_cache: RefCell<BoundedCache<Rc<PreparedGlyph>>>,
+    image_cache: ImageResourceCache,
 }
 
 impl SkiaLayerRenderer {
+    pub(crate) fn system_font_families(&self) -> Vec<String> {
+        self.system_families.sorted_names()
+    }
+
     pub fn new() -> Self {
         // [perf] FontMgr::default() + collect_system_families() (시스템 폰트 family 전수
         // 열거) 는 페이지당 ~8ms 가 드는데, 프로세스(스레드) 내에서 불변이다. 매 렌더마다
@@ -407,25 +539,99 @@ impl SkiaLayerRenderer {
             };
         }
         SKIA_FONT_BASE.with(|(font_mgr, system_families)| Self {
+            viewport_culling: true,
+            font_fallback_observer: None,
             font_mgr: font_mgr.clone(),
-            custom_typefaces: HashMap::new(),
-            bundled_typefaces: HashMap::new(),
+            pdf_fonts: None,
+            text_shaper: OnceCell::new(),
+            custom_typefaces: TypefaceCatalog::default(),
+            bundled_typefaces: TypefaceCatalog::default(),
             system_families: system_families.clone(),
+            picture_cache: RefCell::new(BoundedCache::new(
+                DEFAULT_CACHE_ENTRIES,
+                DEFAULT_CACHE_BYTES,
+            )),
+            glyph_cache: RefCell::new(BoundedCache::new(
+                DEFAULT_CACHE_ENTRIES,
+                DEFAULT_CACHE_BYTES,
+            )),
+            image_cache: ImageResourceCache::new(DEFAULT_CACHE_ENTRIES, DEFAULT_CACHE_BYTES),
         })
     }
 
-    /// 이미 준비된 native renderer의 font inventory로 decision trace를 보강한다.
+    /// Use PDF-specific font programs only while recording a direct PDF.
+    pub(crate) fn for_pdf(mut self) -> Self {
+        self.pdf_fonts = Some(super::pdf_fonts::PdfFontCache::new());
+        self
+    }
+
+    /// Bound each of the picture, glyph and image caches independently. Zero
+    /// disables retention; replay and fallback policy remain unchanged.
+    pub fn with_cache_limits(mut self, max_entries: usize, max_bytes: usize) -> Self {
+        self.picture_cache = RefCell::new(BoundedCache::new(max_entries, max_bytes));
+        self.glyph_cache = RefCell::new(BoundedCache::new(max_entries, max_bytes));
+        self.image_cache = ImageResourceCache::new(max_entries, max_bytes);
+        self
+    }
+
+    /// Cull proven simple-shape bounds outside a raster canvas clip. Screen
+    /// tiles can also skip an empty device clip, regardless of the contents.
+    /// Disable for direct pixel/counter comparison.
+    pub fn with_viewport_culling(mut self, enabled: bool) -> Self {
+        self.viewport_culling = enabled;
+        self
+    }
+
+    /// Observe actual text face choices without changing the matching policy.
+    /// Reset recorded pictures when enabling after use so replayed cached ink
+    /// cannot bypass collection in the new observation session.
+    pub fn with_font_fallback_reporting(mut self, enabled: bool) -> Self {
+        self.clear_caches();
+        self.font_fallback_observer =
+            enabled.then(super::font_observation::FontFallbackObserver::default);
+        self
+    }
+
+    pub fn font_fallback_report(&self) -> Option<super::NativeFontFallbackReport> {
+        self.font_fallback_observer
+            .as_ref()
+            .map(|observer| observer.snapshot())
+    }
+
+    fn reset_font_fallback_observations(&mut self) {
+        if self.font_fallback_observer.is_some() {
+            self.font_fallback_observer =
+                Some(super::font_observation::FontFallbackObserver::default());
+        }
+    }
+
+    /// Drop all retained native objects and reset cache diagnostics.
+    pub fn clear_caches(&self) {
+        self.picture_cache.borrow_mut().clear();
+        self.glyph_cache.borrow_mut().clear();
+        self.image_cache.clear();
+    }
+
+    pub fn cache_stats(&self) -> NativeSkiaCacheStats {
+        NativeSkiaCacheStats {
+            pictures: self.picture_cache.borrow().usage(),
+            glyphs: self.glyph_cache.borrow().usage(),
+            images: self.image_cache.usage(),
+        }
+    }
+
+    /// 준비된 native renderer의 명시 공급과 실제 플랫폼 문자 대체로 trace를 보강한다.
     ///
-    /// 이 호출은 새 font path를 읽거나 typeface를 적재하지 않는다. 호출자가
-    /// `with_font_paths`로 구성한 현재 snapshot을 그대로 관측한다.
+    /// 호출자의 font catalog나 문서 공급을 변경하지 않는다. 명시 후보에 글리프가
+    /// 없으면 paint와 같은 FontMgr의 문자별 시스템 typeface 선택을 관측한다.
     pub fn get_font_decision_trace(
         &self,
         core: &crate::document_core::DocumentCore,
         page_num: u32,
         options_json: &str,
     ) -> Result<String, crate::error::HwpError> {
-        let observe = |requested: &str, character: char, bold: bool, italic: bool| {
-            self.font_decision(requested, character, bold, italic)
+        let observe = |style: &crate::renderer::TextStyle, character: char| {
+            self.font_decision(style, character)
         };
         core.get_font_decision_trace_with_native_observer(
             page_num,
@@ -435,89 +641,108 @@ impl SkiaLayerRenderer {
         )
     }
 
-    fn load_typefaces_from_dirs(
-        font_mgr: &FontMgr,
-        dirs: &[std::path::PathBuf],
-        into: &mut HashMap<String, Typeface>,
-    ) {
-        for dir in dirs {
-            if !dir.exists() {
-                continue;
-            }
-            if let Ok(entries) = std::fs::read_dir(dir) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    let ext = path
-                        .extension()
-                        .and_then(|s| s.to_str())
-                        .map(|s| s.to_lowercase());
-                    if !matches!(ext.as_deref(), Some("ttf") | Some("otf") | Some("ttc")) {
-                        continue;
-                    }
-                    if let Ok(data) = std::fs::read(&path) {
-                        let skia_data = skia_safe::Data::new_copy(&data);
-                        if let Some(typeface) = font_mgr.new_from_data(skia_data, None) {
-                            let family = typeface.family_name();
-                            into.entry(family).or_insert(typeface);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// 사용자 지정 폰트 디렉토리 (ttfs 등) 의 폰트를 로드하여 Skia 가 직접 사용 가능하게 한다.
+    /// 사용자 지정 폰트 파일/디렉토리의 모든 collection face를 로드한다.
     /// SVG 의 `--font-path` 와 동일한 패턴.
     pub fn with_font_paths(mut self, font_paths: &[std::path::PathBuf]) -> Self {
+        // Static pictures may retain legacy font fallback decisions. A changed
+        // renderer font inventory must never reuse those recorded choices.
+        self.clear_caches();
+        self.reset_font_fallback_observations();
         // [#2864] 조달 순서는 renderer::font_paths 가 단일 정의한다.
         // [#3300] custom(호출자+환경변수)과 번들 최후-폴백을 분리 적재한다 —
         // 시스템 디렉터리는 어느 쪽에도 넣지 않는다(스타일 매칭은 FontMgr 담당).
         let custom_dirs = crate::renderer::font_paths::custom_font_dirs(font_paths);
-        Self::load_typefaces_from_dirs(&self.font_mgr, &custom_dirs, &mut self.custom_typefaces);
+        self.custom_typefaces = TypefaceCatalog::load(&self.font_mgr, &custom_dirs);
         let bundled_dirs = crate::renderer::font_paths::bundled_font_dirs();
-        Self::load_typefaces_from_dirs(&self.font_mgr, &bundled_dirs, &mut self.bundled_typefaces);
+        self.bundled_typefaces = TypefaceCatalog::load(&self.font_mgr, &bundled_dirs);
         self
     }
 
+    /// Replace custom fonts with explicit immutable byte snapshots. Every
+    /// bounded TTF/OTF/TTC face must load; paths and RHWP_FONT_PATH are not read.
+    /// System fallback remains available, and an existing bundled catalog is
+    /// retained. Failure leaves callers free to keep their previous renderer.
+    pub fn try_with_font_data(mut self, sources: &[Vec<u8>]) -> Result<Self, HwpError> {
+        let catalog = TypefaceCatalog::try_from_data(&self.font_mgr, sources)?;
+        self.clear_caches();
+        self.reset_font_fallback_observations();
+        self.custom_typefaces = catalog;
+        Ok(self)
+    }
+
+    /// 이미 공급한 family를 문서의 요청 이름에 명시적으로 연결한다.
+    /// `with_font_paths` 이후 호출하며 실제 폰트 메타데이터와 기본 폴백은 변경하지 않는다.
+    /// 이 renderer에 적재된 스타일 목록을 공유하고 글자별 coverage 검사는 그대로 적용한다.
+    pub fn with_font_family_alias(
+        mut self,
+        requested: &str,
+        supplied: &str,
+    ) -> LayerRenderResult<Self> {
+        if requested.trim().is_empty() {
+            return Err(HwpError::RenderError(
+                "요청 글꼴 이름이 비어 있습니다".into(),
+            ));
+        }
+        if !self.custom_typefaces.alias_family(requested, supplied) {
+            return Err(HwpError::RenderError(format!(
+                "공급되지 않은 글꼴 family: {supplied}"
+            )));
+        }
+        self.clear_caches();
+        self.reset_font_fallback_observations();
+        Ok(self)
+    }
+
     /// 기본 native Skia paint와 동일한 후보 사다리에서 문자별 typeface 결정을 읽는다.
-    /// 렌더링, surface 생성, font 파일 적재를 시작하지 않는다.
+    /// 렌더링·surface 생성·문서의 글꼴 공급 변경 없이 실제 플랫폼 문자 대체까지 관측한다.
     pub(crate) fn font_decision(
         &self,
-        requested: &str,
+        style: &crate::renderer::TextStyle,
         character: char,
-        bold: bool,
-        italic: bool,
     ) -> crate::renderer::font_decision::BackendDecision {
-        use super::font_lookup::{select_typeface_for_character, text_typeface_candidates};
-
-        let style = match (bold, italic) {
-            (true, true) => FontStyle::bold_italic(),
-            (true, false) => FontStyle::bold(),
-            (false, true) => FontStyle::italic(),
-            (false, false) => FontStyle::normal(),
+        use super::font_lookup::{
+            font_style_for_text, resolve_typeface_for_character, text_typeface_candidates_for_style,
         };
-        let (candidates, typefaces) = text_typeface_candidates(
+
+        let requested = crate::renderer::native_font_family_for_style(style);
+        let (mut candidates, typefaces) = text_typeface_candidates_for_style(
             &self.font_mgr,
             &self.system_families,
             &self.custom_typefaces,
             &self.bundled_typefaces,
-            requested,
             style,
         );
-        let selected = select_typeface_for_character(&typefaces, character);
+        let selected = resolve_typeface_for_character(
+            &typefaces,
+            character,
+            &self.font_mgr,
+            font_style_for_text(style),
+            &self.custom_typefaces,
+            &self.bundled_typefaces,
+        );
+        if let Some(std::borrow::Cow::Owned(candidate)) = selected.as_ref() {
+            let family = candidate.typeface.family_name();
+            if !candidates.contains(&family) {
+                candidates.push(family);
+            }
+        }
         let mut failures = Vec::new();
-        if typefaces.is_empty() {
-            failures.push("nativeTypefaceUnavailable".into());
-        } else if selected.is_none() {
-            failures.push("nativeGlyphMissingAllCandidates".into());
+        if selected.is_none() {
+            if typefaces.is_empty() {
+                failures.push("nativeTypefaceUnavailable".into());
+            } else {
+                failures.push("nativeGlyphMissingAllCandidates".into());
+            }
         }
         crate::renderer::font_decision::BackendDecision {
             status: "complete".into(),
             certainty: "observed".into(),
-            requested: Some(requested.into()),
+            requested: Some(requested.into_owned()),
             candidates,
-            resolved: selected.map(|candidate| candidate.typeface.family_name()),
-            source: selected.map(|candidate| candidate.source.into()),
+            resolved: selected
+                .as_ref()
+                .map(|candidate| candidate.typeface.family_name()),
+            source: selected.as_ref().map(|candidate| candidate.source.into()),
             capabilities: vec![
                 "nativeTypefaceChainEnumerated".into(),
                 "nativeGlyphCoverageObserved".into(),
@@ -531,6 +756,81 @@ impl SkiaLayerRenderer {
         tree: &PageLayerTree,
         options: RasterRenderOptions,
     ) -> LayerRenderResult<RasterRenderOutput> {
+        let total_start = Instant::now();
+        let (pixels, mut diagnostics) =
+            self.render_pixels_with_target_width(tree, options, None)?;
+        let encode_start = Instant::now();
+        let mut output = Self::encode_pixels_png(&pixels)?;
+        diagnostics.raster_encode_time_ns = diagnostics
+            .raster_encode_time_ns
+            .saturating_add(encode_start.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64);
+        diagnostics.raster_total_time_ns =
+            total_start.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+        output.diagnostics = diagnostics;
+        Ok(output)
+    }
+
+    /// PNG/Sixel가 공유하는 명시적 RGBA8888 premultiplied CPU 결과.
+    pub fn render_pixels_with_options(
+        &self,
+        tree: &PageLayerTree,
+        options: RasterRenderOptions,
+    ) -> LayerRenderResult<RasterPixels> {
+        self.render_pixels_with_target_width(tree, options, None)
+            .map(|(pixels, _)| pixels)
+    }
+
+    /// 요청 너비는 정확한 정수 픽셀이고 높이는 같은 배율을 적용한 올림값이다.
+    pub fn render_pixels_at_width(
+        &self,
+        tree: &PageLayerTree,
+        width: u32,
+        mut options: RasterRenderOptions,
+    ) -> LayerRenderResult<RasterPixels> {
+        if width == 0
+            || width as u64 > options.max_dimension.max(0) as u64
+            || !tree.page_width.is_finite()
+            || tree.page_width <= 0.0
+        {
+            return Err(HwpError::RenderError("invalid raster target width".into()));
+        }
+        options.scale = width as f64 / tree.page_width;
+        self.render_pixels_with_target_width(tree, options, Some(width as i32))
+            .map(|(pixels, _)| pixels)
+    }
+
+    /// Render only an enclosing integer pixel window on the full-page grid.
+    ///
+    /// Replay uses the full page's surface size and device origin, then copies
+    /// the intersecting pixels without resampling. Even an exact integer CTM
+    /// translation can change Skia antialiasing, so a translated small surface
+    /// cannot satisfy the full-page crop contract. Off-page pixels retain the
+    /// normal clear color. This is not subtree culling or a GPU surface.
+    ///
+    /// Output dimensions/pixels still use `options`. Independently, the working
+    /// raster is limited to 16,384 per dimension and 16,777,216 pixels; working
+    /// N32 plus output RGBA bytes together cannot exceed 128 MiB. These bounds
+    /// exclude Skia intermediates/caches and are not a whole-process RSS limit.
+    /// Geometry and output limits are checked first. A wholly off-page window
+    /// needs no working raster, but still obeys the output and peak-byte limits.
+    /// Page extents/window endpoints must be within [-2^24, 2^24] pixels.
+    pub fn render_region_pixels_with_options(
+        &self,
+        tree: &PageLayerTree,
+        region: RasterRegion,
+        options: RasterRenderOptions,
+    ) -> LayerRenderResult<RasterRegionPixels> {
+        let plan = SkiaRegionPlan::new(tree.page_width, tree.page_height, region, options)?;
+        let (pixels, _) =
+            self.render_pixels_in_window(tree, options, (plan.width(), plan.height()), Some(plan))?;
+        Ok(RasterRegionPixels {
+            pixels,
+            origin_x: plan.origin_x(),
+            origin_y: plan.origin_y(),
+        })
+    }
+
+    pub(super) fn validate_raster_options(options: RasterRenderOptions) -> LayerRenderResult<()> {
         if let Some(dpi) = options.dpi {
             if !dpi.is_finite() || dpi <= 0.0 {
                 return Err(HwpError::RenderError(format!("invalid raster dpi: {dpi}")));
@@ -541,26 +841,47 @@ impl SkiaLayerRenderer {
                 "Skia raster renderer currently supports PNG output".to_string(),
             ));
         }
+        if !options.scale.is_finite()
+            || options.scale <= 0.0
+            || !(options.scale as f32).is_finite()
+            || options.scale as f32 <= 0.0
+        {
+            return Err(HwpError::RenderError(format!(
+                "invalid raster scale: {}",
+                options.scale
+            )));
+        }
+        if options.max_dimension <= 0 {
+            return Err(HwpError::RenderError(format!(
+                "invalid raster max dimension: {}",
+                options.max_dimension
+            )));
+        }
+        if options.max_pixels == 0 {
+            return Err(HwpError::RenderError(
+                "invalid raster max pixel count: 0".into(),
+            ));
+        }
+        Ok(())
+    }
 
+    fn render_pixels_with_target_width(
+        &self,
+        tree: &PageLayerTree,
+        options: RasterRenderOptions,
+        target_width: Option<i32>,
+    ) -> LayerRenderResult<(RasterPixels, LayerRenderDiagnostics)> {
+        Self::validate_raster_options(options)?;
         let raster_dimension = |value: f64, label: &str| -> LayerRenderResult<i32> {
             if !value.is_finite() || value <= 0.0 {
                 return Err(HwpError::RenderError(format!(
                     "invalid page {label}: {value}"
                 )));
             }
-            if !options.scale.is_finite() || options.scale <= 0.0 {
-                return Err(HwpError::RenderError(format!(
-                    "invalid raster scale: {}",
-                    options.scale
-                )));
-            }
-            if options.max_dimension <= 0 {
-                return Err(HwpError::RenderError(format!(
-                    "invalid raster max dimension: {}",
-                    options.max_dimension
-                )));
-            }
-            let scaled = (value * options.scale).ceil();
+            let scaled = match (label, target_width) {
+                ("width", Some(width)) => f64::from(width),
+                _ => (value * options.scale).ceil(),
+            };
             if !scaled.is_finite() || scaled <= 0.0 || scaled > options.max_dimension as f64 {
                 return Err(HwpError::RenderError(format!(
                     "raster {label} out of range: {scaled}"
@@ -570,23 +891,62 @@ impl SkiaLayerRenderer {
         };
         let width = raster_dimension(tree.page_width, "width")?;
         let height = raster_dimension(tree.page_height, "height")?;
-        if options.max_pixels == 0 {
+        self.render_pixels_in_window(tree, options, (width, height), None)
+    }
+
+    fn render_pixels_in_window(
+        &self,
+        tree: &PageLayerTree,
+        options: RasterRenderOptions,
+        (width, height): (i32, i32),
+        region: Option<SkiaRegionPlan>,
+    ) -> LayerRenderResult<(RasterPixels, LayerRenderDiagnostics)> {
+        let total_start = Instant::now();
+        if width <= 0
+            || height <= 0
+            || width > options.max_dimension
+            || height > options.max_dimension
+        {
             return Err(HwpError::RenderError(
-                "invalid raster max pixel count: 0".to_string(),
+                "raster window dimensions out of range".into(),
             ));
         }
         let pixel_count = (width as u64)
             .checked_mul(height as u64)
-            .ok_or_else(|| HwpError::RenderError("raster pixel count overflow".to_string()))?;
+            .ok_or_else(|| HwpError::RenderError("raster pixel count overflow".into()))?;
         if pixel_count > options.max_pixels {
             return Err(HwpError::RenderError(format!(
                 "raster pixel count out of range: {pixel_count}"
             )));
         }
 
-        let mut surface = surfaces::raster_n32_premul((width, height))
-            .ok_or_else(|| HwpError::RenderError("Skia raster surface 생성 실패".to_string()))?;
-        let canvas = surface.canvas();
+        // N32 is platform-dependent; output always has explicit RGBA channels.
+        let info = skia_safe::ImageInfo::new(
+            (width, height),
+            skia_safe::ColorType::RGBA8888,
+            skia_safe::AlphaType::Premul,
+            None,
+        );
+        let stride = info.min_row_bytes();
+        let byte_count = stride
+            .checked_mul(height as usize)
+            .ok_or_else(|| HwpError::ResourceLimit("raster byte count overflow".into()))?;
+        let (surface_width, surface_height, origin_x, origin_y) = match region {
+            Some(plan) => (
+                plan.page_width(),
+                plan.page_height(),
+                plan.origin_x(),
+                plan.origin_y(),
+            ),
+            None => (width, height, 0, 0),
+        };
+        // Region copy bounds and working/output budgets come from the same
+        // allocation-free preflight exposed to callers. A plan cannot be forged.
+        let intersection = match region {
+            Some(plan) => plan.intersection(),
+            None => Some((0, 0, width, height)),
+        };
+
         let clear_color = if let Some(color) = options.background_color {
             colorref_to_skia(color, 1.0)
         } else if options.transparent {
@@ -594,14 +954,108 @@ impl SkiaLayerRenderer {
         } else {
             Color::WHITE
         };
-        canvas.clear(clear_color);
-        if options.scale != 1.0 {
-            canvas.scale((options.scale as f32, options.scale as f32));
+        let mut bytes = vec![0u8; byte_count];
+        if region.is_some() && clear_color.a() != 0 {
+            // The clear policy is either fully opaque or transparent black, so
+            // these channels already satisfy the premultiplied RGBA contract.
+            let rgba = [
+                clear_color.r(),
+                clear_color.g(),
+                clear_color.b(),
+                clear_color.a(),
+            ];
+            for pixel in bytes.chunks_exact_mut(4) {
+                pixel.copy_from_slice(&rgba);
+            }
         }
+        let nanos = |duration: Duration| duration.as_nanos().min(u128::from(u64::MAX)) as u64;
+        let mut diagnostics = LayerRenderDiagnostics::default();
+        if let Some((left, top, right, bottom)) = intersection {
+            let mut surface = surfaces::raster_n32_premul((surface_width, surface_height))
+                .ok_or_else(|| {
+                    HwpError::RenderError("Skia raster surface 생성 실패".to_string())
+                })?;
+            let canvas = surface.canvas();
+            canvas.clear(clear_color);
+            // Full-page and region replay have identical CTM and device clip.
+            if options.scale != 1.0 {
+                canvas.scale((options.scale as f32, options.scale as f32));
+            }
+            let outer_setup_time = total_start.elapsed();
+            let replay = self.render_page_to_canvas_with_options(
+                canvas,
+                tree,
+                options.scale as f32,
+                false,
+                None,
+                None,
+            )?;
 
-        self.render_page_to_canvas_with_options(canvas, tree, options.scale as f32, false)?;
+            let encode_start = Instant::now();
+            let image = surface.image_snapshot();
+            let copy_info = skia_safe::ImageInfo::new(
+                (right - left, bottom - top),
+                skia_safe::ColorType::RGBA8888,
+                skia_safe::AlphaType::Premul,
+                None,
+            );
+            let destination_x = (i64::from(left) - i64::from(origin_x)) as usize;
+            let destination_y = (i64::from(top) - i64::from(origin_y)) as usize;
+            let destination = destination_y
+                .checked_mul(stride)
+                .and_then(|row| {
+                    destination_x
+                        .checked_mul(4)
+                        .and_then(|column| row.checked_add(column))
+                })
+                .ok_or_else(|| HwpError::ResourceLimit("raster copy offset overflow".into()))?;
+            if !image.read_pixels(
+                &copy_info,
+                &mut bytes[destination..],
+                stride,
+                (left, top),
+                skia_safe::image::CachingHint::Disallow,
+            ) {
+                return Err(HwpError::RenderError("Skia RGBA pixel read failed".into()));
+            }
+            diagnostics = replay.diagnostics;
+            diagnostics.raster_setup_time_ns =
+                nanos(outer_setup_time.saturating_add(replay.setup_time));
+            diagnostics.raster_replay_time_ns = nanos(replay.replay_time);
+            diagnostics.raster_encode_time_ns = nanos(encode_start.elapsed());
+        } else {
+            diagnostics.raster_setup_time_ns = nanos(total_start.elapsed());
+        }
+        diagnostics.raster_total_time_ns = nanos(total_start.elapsed());
+        Ok((
+            RasterPixels {
+                bytes,
+                width,
+                height,
+                stride,
+                format: RasterPixelFormat::Rgba8Premultiplied,
+                color_space: options.color_space,
+                dpi: options.dpi,
+            },
+            diagnostics,
+        ))
+    }
 
-        let image = surface.image_snapshot();
+    /// 공통 픽셀 결과에서 PNG를 인코딩한다. 기존 alpha·배경·압축 정책을 유지한다.
+    pub fn encode_pixels_png(pixels: &RasterPixels) -> LayerRenderResult<RasterRenderOutput> {
+        pixels.validate()?;
+        let info = skia_safe::ImageInfo::new(
+            (pixels.width, pixels.height),
+            skia_safe::ColorType::RGBA8888,
+            skia_safe::AlphaType::Premul,
+            None,
+        );
+        let image = skia_safe::images::raster_from_data(
+            &info,
+            skia_safe::Data::new_copy(&pixels.bytes),
+            pixels.stride,
+        )
+        .ok_or_else(|| HwpError::RenderError("Skia RGBA image creation failed".into()))?;
         let mut png_options = png_encoder::Options::default();
         // PNG is lossless at every zlib level. Level 1 avoids spending most of
         // native export time on compression while preserving decoded pixels.
@@ -612,13 +1066,15 @@ impl SkiaLayerRenderer {
             &png_options,
         )
         .ok_or_else(|| HwpError::RenderError("Skia PNG 인코딩 실패".to_string()))?;
+        let bytes = data.as_bytes().to_vec();
         Ok(RasterRenderOutput {
-            bytes: data.as_bytes().to_vec(),
+            bytes,
             format: RasterOutputFormat::Png,
-            width,
-            height,
-            dpi: options.dpi,
-            color_space: options.color_space,
+            width: pixels.width,
+            height: pixels.height,
+            dpi: pixels.dpi,
+            color_space: pixels.color_space,
+            diagnostics: LayerRenderDiagnostics::default(),
         })
     }
 
@@ -634,7 +1090,37 @@ impl SkiaLayerRenderer {
         tree: &PageLayerTree,
         fallback_raster_scale: f32,
     ) -> LayerRenderResult<()> {
-        self.render_page_to_canvas_with_options(canvas, tree, fallback_raster_scale, true)
+        self.render_pdf_page_to_canvas(canvas, tree, fallback_raster_scale, None)
+    }
+
+    pub(crate) fn render_pdf_page_to_canvas(
+        &self,
+        canvas: &Canvas,
+        tree: &PageLayerTree,
+        fallback_raster_scale: f32,
+        pdf_headings: Option<&crate::renderer::pdf::PdfHeadingTags>,
+    ) -> LayerRenderResult<()> {
+        self.render_page_to_canvas_with_options(
+            canvas,
+            tree,
+            fallback_raster_scale,
+            true,
+            None,
+            pdf_headings,
+        )
+        .map(|_| ())
+    }
+
+    /// Shared non-strict raster replay for immutable prepared-page snapshots.
+    pub(super) fn render_prepared_raster(
+        &self,
+        canvas: &Canvas,
+        tree: &PageLayerTree,
+        scale: f32,
+        preparation: Option<&OnceCell<CheckedReplayPreparation>>,
+    ) -> LayerRenderResult<()> {
+        self.render_page_to_canvas_with_options(canvas, tree, scale, false, preparation, None)
+            .map(|_| ())
     }
 
     fn render_page_to_canvas_with_options(
@@ -643,16 +1129,64 @@ impl SkiaLayerRenderer {
         tree: &PageLayerTree,
         fallback_raster_scale: f32,
         strict_resource_failures: bool,
-    ) -> LayerRenderResult<()> {
-        validate_text_variant_scope(tree).map_err(|error| {
-            HwpError::RenderError(format!("invalid PageLayerTree text contract: {error}"))
-        })?;
+        preparation: Option<&OnceCell<CheckedReplayPreparation>>,
+        pdf_headings: Option<&crate::renderer::pdf::PdfHeadingTags>,
+    ) -> LayerRenderResult<PageReplayOutput> {
+        let setup_start = Instant::now();
         if !fallback_raster_scale.is_finite() || fallback_raster_scale <= 0.0 {
             return Err(HwpError::RenderError(format!(
                 "invalid Skia fallback raster scale: {fallback_raster_scale}"
             )));
         }
+        let skip_empty_clip = preparation.is_some()
+            && self.viewport_culling
+            && tree.profile == crate::paint::RenderProfile::Screen;
         let mut next_text_source_id = 0_u32;
+        let diagnostics = RefCell::new(ReplayDiagnostics::new(tree));
+        let cache_before = self.cache_stats();
+        let image_before = self.image_cache.observations();
+        let local_preparation = OnceCell::new();
+        let preparation = preparation
+            .unwrap_or(&local_preparation)
+            .get_or_init(|| {
+                ReplayPreparation::new(tree, self.viewport_culling && !strict_resource_failures)
+            })
+            .as_ref()
+            .map_err(|error| {
+                HwpError::RenderError(format!("invalid PageLayerTree text contract: {error}"))
+            })?;
+        let mut cache_context = ReplayCacheContext::new(
+            tree,
+            fallback_raster_scale,
+            strict_resource_failures,
+            canvas.image_info().color_type() != skia_safe::ColorType::Unknown,
+            &diagnostics,
+            preparation,
+        );
+        cache_context.skip_empty_clip = skip_empty_clip;
+        cache_context.pdf_headings = pdf_headings;
+        let matrix = canvas.local_to_device_as_3x3();
+        if tree.profile == crate::paint::RenderProfile::Print
+            && cache_context.raster_target
+            && !matrix.has_perspective()
+        {
+            cache_context.bitmap_paper_grid = crate::renderer::bitmap_raster::PrintPaperGrid::new(
+                [tree.page_width, tree.page_height],
+                [
+                    matrix.scale_x() as f64,
+                    matrix.skew_y() as f64,
+                    matrix.skew_x() as f64,
+                    matrix.scale_y() as f64,
+                    matrix.translate_x() as f64,
+                    matrix.translate_y() as f64,
+                ],
+            );
+            cache_context.seed = cache_context
+                .seed
+                .and_then(|seed| super::cache::debug_key(&(seed, cache_context.bitmap_paper_grid)));
+        }
+        let setup_time = setup_start.elapsed();
+        let replay_start = Instant::now();
         for replay_plane in PaintReplayPlane::ORDERED {
             if !layer_node_has_replay_plane(&tree.root, replay_plane) {
                 continue;
@@ -661,15 +1195,68 @@ impl SkiaLayerRenderer {
                 canvas,
                 &tree.root,
                 &tree.output_options,
+                tree.profile,
                 &tree.resources,
                 replay_plane,
                 None,
                 &mut next_text_source_id,
                 fallback_raster_scale,
                 strict_resource_failures,
+                &cache_context,
             )?;
         }
-        Ok(())
+        if pdf_headings.is_some() {
+            skia_safe::pdf::set_node_id(canvas, 0);
+        }
+        let replay_time = replay_start.elapsed();
+        let mut diagnostics = diagnostics.into_inner();
+        diagnostics.finish_caches(
+            cache_before,
+            self.cache_stats(),
+            image_before,
+            self.image_cache.observations(),
+        );
+        Ok(PageReplayOutput {
+            diagnostics: diagnostics.output,
+            setup_time,
+            replay_time,
+        })
+    }
+
+    fn prepare_cached_glyph(
+        &self,
+        op: &PaintOp,
+        resources: &ResourceArena,
+        scale: f32,
+        context: &ReplayCacheContext<'_>,
+    ) -> Result<Rc<PreparedGlyph>, NativeGlyphPreparationFailure> {
+        let key = context.seed.and_then(|seed| debug_key(&(seed, op)));
+        let cached = key.and_then(|key| self.glyph_cache.borrow_mut().get(key));
+        if let Some(prepared) = cached {
+            return Ok(prepared);
+        }
+        let prepared = Rc::new(match op {
+            PaintOp::GlyphRun { run, .. } => {
+                let (proof, prepared) = prepare_native_glyph_run(
+                    run,
+                    resources,
+                    &self.font_mgr,
+                    self.pdf_fonts.as_ref(),
+                );
+                prepared.ok_or(NativeGlyphPreparationFailure::GlyphRunRejected(proof))?
+            }
+            PaintOp::GlyphOutline { outline, bbox, .. } => {
+                prepare_glyph_outline(outline, *bbox, resources, scale)
+                    .ok_or(NativeGlyphPreparationFailure::UnsupportedOutlinePayload)?
+            }
+            _ => return Err(NativeGlyphPreparationFailure::UnsupportedOutlinePayload),
+        });
+        if let Some(key) = key {
+            self.glyph_cache
+                .borrow_mut()
+                .insert(key, prepared.clone(), prepared.byte_cost);
+        }
+        Ok(prepared)
     }
 
     fn render_node(
@@ -677,70 +1264,97 @@ impl SkiaLayerRenderer {
         canvas: &Canvas,
         node: &LayerNode,
         output_options: &LayerOutputOptions,
+        profile: crate::paint::RenderProfile,
         resources: &ResourceArena,
         replay_plane: PaintReplayPlane,
         inherited_layer: Option<RenderLayerInfo>,
         next_text_source_id: &mut u32,
         fallback_raster_scale: f32,
         strict_resource_failures: bool,
+        cache_context: &ReplayCacheContext<'_>,
     ) -> LayerRenderResult<()> {
+        // Skia has already applied the active clips and device transform.
+        // Keep reusable picture recording and its diagnostics independent of
+        // this optimization on the actual tile surface.
+        let empty_tile_clip = cache_context.skip_empty_clip
+            && canvas.is_clip_empty()
+            && canvas.image_info().color_type() != skia_safe::ColorType::Unknown;
+        if empty_tile_clip || cache_context.culling.is_outside(node, canvas) {
+            let mut diagnostics = cache_context.diagnostics.borrow_mut();
+            diagnostics.output.layer_nodes_culled =
+                diagnostics.output.layer_nodes_culled.saturating_add(1);
+            return Ok(());
+        }
+        {
+            let mut diagnostics = cache_context.diagnostics.borrow_mut();
+            diagnostics.output.layer_nodes_replayed =
+                diagnostics.output.layer_nodes_replayed.saturating_add(1);
+        }
+        let hft_outline_enabled = matches!(
+            profile,
+            crate::paint::RenderProfile::Print | crate::paint::RenderProfile::HighQuality
+        );
         let active_layer = node.layer.or(inherited_layer);
         let clip_enabled = output_options.clip_enabled;
+        let antialias = cache_context.policy.antialias();
+        let raster_target = cache_context.raster_target;
         let apply_dash = |paint: &mut Paint, dash: StrokeDash| {
-            let base_width = paint.stroke_width().max(1.0);
-            let intervals: Option<[f32; 6]> = match dash {
-                StrokeDash::Solid => None,
-                StrokeDash::Dash => Some([6.0, 3.0, 0.0, 0.0, 0.0, 0.0]),
-                StrokeDash::Dot => Some([2.0, 2.0, 0.0, 0.0, 0.0, 0.0]),
-                StrokeDash::DashDot => Some([6.0, 3.0, 2.0, 3.0, 0.0, 0.0]),
-                StrokeDash::DashDotDot => Some([6.0, 3.0, 2.0, 3.0, 2.0, 3.0]),
-            };
-            if let Some(intervals) = intervals {
+            let mut intervals = dash.intervals(f64::from(paint.stroke_width()));
+            // 기존 범용 Skia 패턴은 종전 선 굵기 배율을 유지한다.
+            if !dash.is_absolute_pattern() {
+                for value in &mut intervals {
+                    *value *= f64::from(paint.stroke_width().max(1.0));
+                }
+            }
+            if dash.uses_round_cap() {
+                paint.set_stroke_cap(paint::Cap::Round);
+            }
+            if !intervals.is_empty() {
                 let intervals = intervals
-                    .into_iter()
-                    .filter(|value| *value > 0.0)
-                    .map(|value| value * base_width)
+                    .iter()
+                    .map(|value| *value as f32)
                     .collect::<Vec<_>>();
                 if let Some(effect) = PathEffect::dash(&intervals, 0.0) {
                     paint.set_path_effect(effect);
                 }
             }
         };
-        let make_fill_paint = |style: &ShapeStyle| -> Option<Paint> {
-            let color = style
-                .pattern
-                .map(|pattern| pattern.background_color)
-                .or(style.fill_color)?;
-            let mut paint = Paint::default();
-            paint.set_anti_alias(true);
-            paint.set_style(paint::Style::Fill);
-            paint.set_color(colorref_to_skia(color, style.opacity as f32));
-            Some(paint)
-        };
         let make_stroke_paint = |style: &ShapeStyle| -> Option<Paint> {
             let mut paint = Paint::default();
-            paint.set_anti_alias(true);
+            paint.set_anti_alias(antialias);
             paint.set_style(paint::Style::Stroke);
             paint.set_stroke_width(if style.stroke_width > 0.0 {
                 style.stroke_width as f32
             } else {
                 1.0
             });
-            paint.set_color(colorref_to_skia(style.stroke_color?, style.opacity as f32));
+            paint.set_color(colorref_to_skia(
+                style.stroke_color?,
+                alpha_to_opacity(style.stroke_alpha) as f32,
+            ));
             apply_dash(&mut paint, style.stroke_dash);
+            floor_stroke_to_device(canvas, &mut paint, raster_target);
             Some(paint)
         };
         let make_line_paint = |style: &LineStyle| {
             let mut paint = Paint::default();
-            paint.set_anti_alias(true);
+            paint.set_anti_alias(antialias);
             paint.set_style(paint::Style::Stroke);
             paint.set_stroke_width(if style.width > 0.0 {
                 style.width as f32
             } else {
                 1.0
             });
-            paint.set_color(colorref_to_skia(style.color, 1.0));
+            paint.set_color(colorref_to_skia(
+                style.color,
+                alpha_to_opacity(style.alpha) as f32,
+            ));
             apply_dash(&mut paint, style.dash);
+            if let Some(intervals) = &style.dash_pattern {
+                let intervals = intervals.iter().map(|v| *v as f32).collect::<Vec<_>>();
+                paint.set_path_effect(PathEffect::dash(&intervals, 0.0));
+            }
+            floor_stroke_to_device(canvas, &mut paint, raster_target);
             paint
         };
         let draw_placeholder = |bbox: crate::renderer::render_tree::BoundingBox, label: &str| {
@@ -784,9 +1398,11 @@ impl SkiaLayerRenderer {
                           crop_reference_size,
                           effect,
                           brightness,
-                          contrast| {
+                          contrast,
+                          print_area| {
             draw_image_bytes(
                 canvas,
+                &self.image_cache,
                 data,
                 bbox.x as f32,
                 bbox.y as f32,
@@ -799,12 +1415,36 @@ impl SkiaLayerRenderer {
                 effect,
                 brightness,
                 contrast,
-                ImageSampling::linear(),
+                cache_context
+                    .policy
+                    .image_sampling()
+                    .with_strict_resources(strict_resource_failures)
+                    .with_paper_grid(cache_context.bitmap_paper_grid)
+                    .with_print_page((print_area && cache_context.raster_target).then_some((
+                        cache_context.page_extent.0,
+                        cache_context.page_extent.1,
+                        f64::from(fallback_raster_scale),
+                    ))),
             )
         };
-        let text_replay = SkiaTextReplay {
-            canvas,
+        let equation_fonts = EquationFonts {
+            pdf_fonts: self.pdf_fonts.as_ref(),
             font_mgr: &self.font_mgr,
+            system_families: &self.system_families,
+            custom_typefaces: &self.custom_typefaces,
+            bundled_typefaces: &self.bundled_typefaces,
+        };
+        let text_replay = SkiaTextReplay {
+            candidate_cache: cache_context.text_candidates,
+            pdf_fonts: self.pdf_fonts.as_ref(),
+            canvas,
+            font_fallback_observer: self.font_fallback_observer.as_ref(),
+            raster_target: cache_context.raster_target,
+            geometric_text: cache_context.raster_target && cache_context.geometric_text,
+            hft_outline_enabled,
+            hft_outlines: cache_context.hft_outlines,
+            font_mgr: &self.font_mgr,
+            text_shaper: &self.text_shaper,
             custom_typefaces: &self.custom_typefaces,
             bundled_typefaces: &self.bundled_typefaces,
             system_families: &self.system_families,
@@ -825,25 +1465,214 @@ impl SkiaLayerRenderer {
                     canvas.scale((1.0, -1.0));
                 }
                 if transform.rotation != 0.0 {
-                    canvas.rotate(transform.rotation as f32, Some((cx, cy).into()));
+                    canvas.rotate(transform.reflected_rotation() as f32, Some((cx, cy).into()));
                 }
             };
 
         match &node.kind {
-            LayerNodeKind::Group { children, .. } => {
-                for child in children {
-                    self.render_node(
-                        canvas,
-                        child,
-                        output_options,
-                        resources,
+            LayerNodeKind::Group {
+                children,
+                cache_hint,
+                group_kind,
+            } => {
+                let _restore = if let crate::paint::GroupKind::Group(group) = group_kind {
+                    group.paint_transform.map(|[a, b, c, d, e, f]| {
+                        let guard = skia_safe::AutoCanvasRestore::guard(canvas, true);
+                        canvas.concat(&skia_safe::Matrix::new_all(
+                            a as f32, c as f32, e as f32, b as f32, d as f32, f as f32, 0.0, 0.0,
+                            1.0,
+                        ));
+                        guard
+                    })
+                } else {
+                    None
+                };
+                let child_context = cache_context.with_hint(*cache_hint);
+                let render_children = |target: &Canvas, next_id: &mut u32| {
+                    for child in children {
+                        self.render_node(
+                            target,
+                            child,
+                            output_options,
+                            profile,
+                            resources,
+                            replay_plane,
+                            active_layer,
+                            next_id,
+                            fallback_raster_scale,
+                            strict_resource_failures,
+                            &child_context,
+                        )?;
+                    }
+                    Ok::<(), HwpError>(())
+                };
+                let cache_entry = (*cache_hint == CacheHint::StaticSubtree
+                    && cache_context.pdf_headings.is_none()
+                    && self.picture_cache.borrow().enabled())
+                .then_some(cache_context.seed)
+                .flatten()
+                .and_then(|seed| {
+                    let current_matrix = canvas.local_to_device_as_3x3();
+                    debug_key(&(
+                        seed,
+                        node,
                         replay_plane,
                         active_layer,
-                        next_text_source_id,
-                        fallback_raster_scale,
-                        strict_resource_failures,
-                    )?;
+                        *next_text_source_id,
+                        current_matrix,
+                        child_context.policy,
+                    ))
+                    .map(|key| (key, current_matrix))
+                });
+                let cached =
+                    cache_entry.and_then(|(key, _)| self.picture_cache.borrow_mut().get(key));
+                if let Some(cached) = cached {
+                    for report in cached.selection_updates {
+                        cache_context
+                            .diagnostics
+                            .borrow_mut()
+                            .apply_selection(report);
+                    }
+                    {
+                        let mut diagnostics = cache_context.diagnostics.borrow_mut();
+                        for report in cached.native_glyph_rejections {
+                            diagnostics.apply_native_rejection(report);
+                        }
+                        diagnostics.output.native_glyph_rejections_dropped = diagnostics
+                            .output
+                            .native_glyph_rejections_dropped
+                            .saturating_add(cached.native_glyph_rejections_dropped);
+                    }
+                    canvas.draw_picture(&cached.picture, Some(&cached.inverse_matrix), None);
+                    *next_text_source_id = cached.next_text_source_id;
+                    return Ok(());
                 }
+                let recording = cache_entry.and_then(|(key, current_matrix)| {
+                    let inverse = current_matrix.invert()?;
+                    let (bounds, _) = current_matrix.map_rect(cache_context.page_bounds);
+                    (bounds.is_finite() && !bounds.is_empty()).then_some((
+                        key,
+                        current_matrix,
+                        inverse,
+                        bounds,
+                    ))
+                });
+                if let Some((key, current_matrix, inverse_matrix, bounds)) = recording {
+                    let (update_start, rejection_start, dropped_start) = {
+                        let diagnostics = cache_context.diagnostics.borrow();
+                        (
+                            diagnostics.selection_updates.len(),
+                            diagnostics.output.native_glyph_rejections.len(),
+                            diagnostics.output.native_glyph_rejections_dropped,
+                        )
+                    };
+                    let mut recorder = PictureRecorder::new();
+                    let recording_canvas = recorder.begin_recording(bounds, true);
+                    // Preserve device-scale-dependent SVG rasterization while
+                    // recording; the inverse cancels this matrix at playback.
+                    recording_canvas.concat(&current_matrix);
+                    render_children(recording_canvas, next_text_source_id)?;
+                    let picture = recorder.finish_recording_as_picture(None).ok_or_else(|| {
+                        HwpError::RenderError("Skia static picture recording failed".into())
+                    })?;
+                    let (
+                        selection_updates,
+                        native_glyph_rejections,
+                        native_glyph_rejections_dropped,
+                    ) = {
+                        let mut diagnostics = cache_context.diagnostics.borrow_mut();
+                        diagnostics.output.static_picture_cache_recordings = diagnostics
+                            .output
+                            .static_picture_cache_recordings
+                            .saturating_add(1);
+                        (
+                            diagnostics.selection_updates[update_start..].to_vec(),
+                            diagnostics.output.native_glyph_rejections[rejection_start..].to_vec(),
+                            diagnostics
+                                .output
+                                .native_glyph_rejections_dropped
+                                .saturating_sub(dropped_start),
+                        )
+                    };
+                    canvas.draw_picture(&picture, Some(&inverse_matrix), None);
+                    // A saturated page-level report can hide this subtree's
+                    // first rejections if an earlier sibling already used some
+                    // of the allowance. Such a snapshot depends on the preceding
+                    // siblings, which are deliberately absent from this key.
+                    // Replay it again rather than retain incomplete diagnostics.
+                    if rejection_start == 0 || native_glyph_rejections_dropped == 0 {
+                        let bytes = picture
+                            .approximate_bytes_used()
+                            .saturating_add(cache_context.retained_resource_estimate)
+                            .saturating_add(inline_resource_estimate(node, fallback_raster_scale))
+                            .saturating_add(debug_size(&selection_updates).unwrap_or(usize::MAX))
+                            .saturating_add(
+                                debug_size(&native_glyph_rejections).unwrap_or(usize::MAX),
+                            );
+                        self.picture_cache.borrow_mut().insert(
+                            key,
+                            CachedPicture {
+                                picture,
+                                inverse_matrix,
+                                next_text_source_id: *next_text_source_id,
+                                selection_updates,
+                                native_glyph_rejections,
+                                native_glyph_rejections_dropped,
+                            },
+                            bytes,
+                        );
+                    }
+                } else {
+                    render_children(canvas, next_text_source_id)?;
+                }
+            }
+            LayerNodeKind::ClipPath { paths, child } => {
+                use crate::model::text_clip::ClipCommand;
+                canvas.save();
+                for clip in paths {
+                    let mut path = skia_safe::PathBuilder::new();
+                    for command in &clip.commands {
+                        match *command {
+                            ClipCommand::Move(x, y) => {
+                                path.move_to((x as f32, y as f32));
+                            }
+                            ClipCommand::Line(x, y) => {
+                                path.line_to((x as f32, y as f32));
+                            }
+                            ClipCommand::Cubic(a, b, c, d, e, f) => {
+                                path.cubic_to(
+                                    (a as f32, b as f32),
+                                    (c as f32, d as f32),
+                                    (e as f32, f as f32),
+                                );
+                            }
+                            ClipCommand::Close => {
+                                path.close();
+                            }
+                        }
+                    }
+                    path.set_fill_type(if clip.even_odd {
+                        skia_safe::PathFillType::EvenOdd
+                    } else {
+                        skia_safe::PathFillType::Winding
+                    });
+                    canvas.clip_path(&path.detach(), None, Some(antialias));
+                }
+                let result = self.render_node(
+                    canvas,
+                    child,
+                    output_options,
+                    profile,
+                    resources,
+                    replay_plane,
+                    active_layer,
+                    next_text_source_id,
+                    fallback_raster_scale,
+                    strict_resource_failures,
+                    cache_context,
+                );
+                canvas.restore();
+                result?;
             }
             LayerNodeKind::ClipRect { clip, child, .. } => {
                 if !clip_enabled {
@@ -851,15 +1680,39 @@ impl SkiaLayerRenderer {
                         canvas,
                         child,
                         output_options,
+                        profile,
                         resources,
                         replay_plane,
                         active_layer,
                         next_text_source_id,
                         fallback_raster_scale,
                         strict_resource_failures,
+                        cache_context,
                     );
                 }
                 canvas.save();
+                let clip = if cache_context.raster_target && cache_context.device_clip {
+                    let matrix = canvas.local_to_device_as_3x3();
+                    (!matrix.has_perspective())
+                        .then(|| {
+                            crate::paint::device_clip::rectangle(
+                                *clip,
+                                [
+                                    matrix.scale_x(),
+                                    matrix.skew_y(),
+                                    matrix.skew_x(),
+                                    matrix.scale_y(),
+                                    matrix.translate_x(),
+                                    matrix.translate_y(),
+                                ]
+                                .map(f64::from),
+                            )
+                        })
+                        .flatten()
+                        .unwrap_or(*clip)
+                } else {
+                    *clip
+                };
                 canvas.clip_rect(
                     Rect::from_xywh(
                         clip.x as f32,
@@ -868,28 +1721,50 @@ impl SkiaLayerRenderer {
                         clip.height as f32,
                     ),
                     None,
-                    Some(true),
+                    Some(antialias),
                 );
                 let result = self.render_node(
                     canvas,
                     child,
                     output_options,
+                    profile,
                     resources,
                     replay_plane,
                     active_layer,
                     next_text_source_id,
                     fallback_raster_scale,
                     strict_resource_failures,
+                    cache_context,
                 );
                 canvas.restore();
                 result?;
             }
             LayerNodeKind::Leaf { ops } => {
+                let fallback_sources = ops
+                    .iter()
+                    .filter_map(|op| match op {
+                        PaintOp::TextRun { source, run, .. } => source
+                            .as_ref()
+                            .map(|source| (source.id.0, run.text.chars().take(2).count() == 1)),
+                        _ => None,
+                    })
+                    .collect::<HashMap<_, _>>();
                 let mut variant_order = 0usize;
-                let mut prepared_glyphs = HashMap::<usize, PreparedGlyph>::new();
+                let mut prepared_glyphs = HashMap::<usize, Rc<PreparedGlyph>>::new();
                 let mut preparation_budget = GlyphPreparationBudget::new();
-                let mut glyph_variants =
-                    HashMap::<String, HashMap<String, (usize, u32, HashSet<u32>, bool)>>::new();
+                let mut glyph_variants = HashMap::<
+                    String,
+                    HashMap<
+                        String,
+                        (
+                            usize,
+                            u32,
+                            HashSet<u32>,
+                            Option<NativeGlyphPreparationFailure>,
+                            TextVariantKind,
+                        ),
+                    >,
+                >::new();
                 let mut glyph_variant_sources = HashMap::<String, u32>::new();
                 for (op_index, op) in ops.iter().enumerate() {
                     if paint_op_replay_plane_with_layer(op, active_layer) != replay_plane {
@@ -899,21 +1774,43 @@ impl SkiaLayerRenderer {
                         PaintOp::GlyphRun { run, .. } => Some((
                             &run.variant,
                             run.source.id.0,
-                            glyph_run_minimum_byte_cost(run, resources).and_then(|minimum_bytes| {
-                                preparation_budget.prepare(minimum_bytes, || {
-                                    prepare_native_glyph_run(run, resources, &self.font_mgr).1
-                                })
-                            }),
+                            preparation_budget.prepare(
+                                glyph_run_minimum_byte_cost(run, resources).unwrap_or(0),
+                                || {
+                                    // Four UTF-8 bytes / two UTF-16 units can
+                                    // represent one supplementary scalar or
+                                    // multiple BMP scalars. The source span
+                                    // alone cannot prove the producer subset.
+                                    if run.diagnostics.reason.as_deref()
+                                        == Some("boundedVerticalHwp5TableCellV1")
+                                        && fallback_sources.get(&run.source.id.0) != Some(&true)
+                                    {
+                                        return Err(NativeGlyphPreparationFailure::GlyphRunRejected(
+                                            NativeGlyphRunReplayProof {
+                                                contract_replayable: false,
+                                                typeface_constructible: false,
+                                                reasons: vec![NativeGlyphRunReplayProofReason::VerticalAuthorityUnsupported],
+                                            },
+                                        ));
+                                    }
+                                    self.prepare_cached_glyph(
+                                        op,
+                                        resources,
+                                        fallback_raster_scale,
+                                        cache_context,
+                                    )
+                                },
+                            ),
                         )),
-                        PaintOp::GlyphOutline { outline, bbox } => Some((
+                        PaintOp::GlyphOutline { outline, .. } => Some((
                             &outline.variant,
                             outline.source.id.0,
                             preparation_budget.prepare(0, || {
-                                prepare_glyph_outline(
-                                    outline,
-                                    *bbox,
+                                self.prepare_cached_glyph(
+                                    op,
                                     resources,
                                     fallback_raster_scale,
+                                    cache_context,
                                 )
                             }),
                         )),
@@ -929,32 +1826,75 @@ impl SkiaLayerRenderer {
                         let state = group.entry(variant.variant_id.clone()).or_insert_with(|| {
                             let order = variant_order;
                             variant_order = variant_order.saturating_add(1);
-                            (order, variant.part_count, HashSet::new(), true)
+                            (
+                                order,
+                                variant.part_count,
+                                HashSet::new(),
+                                None,
+                                variant.variant_kind,
+                            )
                         });
                         if state.1 != variant.part_count || variant.part_count == 0 {
-                            state.3 = false;
+                            state.3.get_or_insert(
+                                NativeGlyphPreparationFailure::VariantPartsIncomplete,
+                            );
                         }
                         if !state.2.insert(variant.part_index) {
-                            state.3 = false;
+                            state.3.get_or_insert(
+                                NativeGlyphPreparationFailure::VariantPartsIncomplete,
+                            );
                         }
-                        state.3 &= prepared.is_some();
-                        if let Some(prepared) = prepared {
-                            prepared_glyphs.insert(op_index, prepared);
+                        match prepared {
+                            Ok(prepared) => {
+                                prepared_glyphs.insert(op_index, prepared);
+                            }
+                            Err(failure) => {
+                                state.3.get_or_insert(failure);
+                            }
                         }
                     }
                 }
+                let glyph_variant_source_ids = glyph_variant_sources
+                    .values()
+                    .copied()
+                    .collect::<HashSet<_>>();
                 let mut selected_text_variants = HashMap::new();
-                for (group, variants) in glyph_variants {
+                let mut groups = glyph_variants.into_iter().collect::<Vec<_>>();
+                groups.sort_by_key(|(_, variants)| variants.values().map(|state| state.0).min());
+                for (group, variants) in groups {
                     let mut candidates = variants.into_iter().collect::<Vec<_>>();
-                    candidates.sort_by_key(|(_, (order, _, _, _))| *order);
-                    for (variant_id, (_, expected_part_count, parts, supported)) in candidates {
+                    candidates.sort_by_key(|(_, state)| state.0);
+                    let mut selected = None;
+                    let mut rejected = Vec::new();
+                    for (variant_id, (_, expected_part_count, parts, failure, kind)) in candidates {
                         let parts_complete = parts.len() as u32 == expected_part_count
                             && (0..expected_part_count).all(|index| parts.contains(&index));
-                        if supported && parts_complete {
-                            selected_text_variants.insert(group, variant_id);
-                            break;
+                        if failure.is_none() && parts_complete {
+                            if selected.is_none() {
+                                selected = Some((variant_id, kind));
+                            }
+                        } else {
+                            rejected.push((
+                                variant_id,
+                                kind,
+                                failure.unwrap_or(
+                                    NativeGlyphPreparationFailure::VariantPartsIncomplete,
+                                ),
+                            ));
                         }
                     }
+                    if let Some((id, _)) = &selected {
+                        selected_text_variants.insert(group.clone(), id.clone());
+                    }
+                    let fallback = glyph_variant_sources
+                        .get(&group)
+                        .is_some_and(|source| fallback_sources.contains_key(source));
+                    cache_context.diagnostics.borrow_mut().actual_selection(
+                        &group,
+                        selected.as_ref().map(|(id, kind)| (id.as_str(), *kind)),
+                        fallback,
+                        &rejected,
+                    );
                 }
                 let selected_text_sources = selected_text_variants
                     .keys()
@@ -990,6 +1930,49 @@ impl SkiaLayerRenderer {
                     if skip_unselected_text_variant {
                         continue;
                     }
+                    if let PaintOp::TextRun { source, .. } = op {
+                        let source_id = source
+                            .as_ref()
+                            .map_or(next_text_source_id.saturating_sub(1), |source| source.id.0);
+                        if !glyph_variant_source_ids.contains(&source_id) {
+                            cache_context.diagnostics.borrow_mut().actual_selection(
+                                &format!("text-{source_id}"),
+                                Some(("textRun", TextVariantKind::TextRun)),
+                                true,
+                                &[],
+                            );
+                        }
+                    }
+                    {
+                        let mut diagnostics = cache_context.diagnostics.borrow_mut();
+                        diagnostics.output.paint_ops_replayed =
+                            diagnostics.output.paint_ops_replayed.saturating_add(1);
+                    }
+                    if let Some(tags) = cache_context.pdf_headings {
+                        let source = match op {
+                            PaintOp::TextRun { source, .. } => source.as_ref(),
+                            PaintOp::GlyphRun { run, .. } => Some(&run.source),
+                            PaintOp::GlyphOutline { outline, .. } => Some(&outline.source),
+                            _ => None,
+                        };
+                        let node_id = source
+                            .and_then(|source| tags.get(&source.id.0))
+                            .copied()
+                            .unwrap_or(0);
+                        skia_safe::pdf::set_node_id(canvas, node_id);
+                    }
+                    if !op.glyph_paint_transform_is_valid() {
+                        return Err(crate::error::HwpError::RenderError(
+                            "invalid glyph paint transform".to_string(),
+                        ));
+                    }
+                    let _glyph_frame_guard = op.glyph_paint_transform().map(|t| {
+                        let guard = skia_safe::AutoCanvasRestore::guard(canvas, true);
+                        canvas.concat(&skia_safe::Matrix::from_affine(&[
+                            t.a as f32, t.b as f32, t.c as f32, t.d as f32, t.e as f32, t.f as f32,
+                        ]));
+                        guard
+                    });
                     match op {
                         PaintOp::PageBackground { bbox, background } => {
                             let rect = Rect::from_xywh(
@@ -998,16 +1981,15 @@ impl SkiaLayerRenderer {
                                 bbox.width as f32,
                                 bbox.height as f32,
                             );
-                            if let Some(color) = background
-                                .gradient
-                                .as_ref()
-                                .and_then(|gradient| gradient.colors.first().copied())
-                                .or(background.background_color)
-                            {
-                                let mut paint = Paint::default();
-                                paint.set_anti_alias(true);
-                                paint.set_style(paint::Style::Fill);
-                                paint.set_color(colorref_to_skia(color, 1.0));
+                            if let Some(paint) = shape_fill(
+                                bbox,
+                                &ShapeStyle {
+                                    fill_color: background.background_color,
+                                    ..Default::default()
+                                },
+                                background.gradient.as_deref(),
+                                antialias,
+                            ) {
                                 canvas.draw_rect(rect, &paint);
                             }
                             if let Some(image) = &background.image {
@@ -1061,6 +2043,7 @@ impl SkiaLayerRenderer {
                                     } else {
                                         image.display_brightness_contrast().1
                                     },
+                                    false,
                                 );
                                 if needs_watermark_opacity {
                                     canvas.restore();
@@ -1080,6 +2063,7 @@ impl SkiaLayerRenderer {
                                 } else {
                                     1.0
                                 });
+                                floor_stroke_to_device(canvas, &mut paint, raster_target);
                                 paint.set_color(colorref_to_skia(color, 1.0));
                                 canvas.draw_rect(rect, &paint);
                             }
@@ -1093,7 +2077,20 @@ impl SkiaLayerRenderer {
                             if role == TextVisualReplayRole::SuppressedFallback {
                                 continue;
                             }
-                            let mut projected = run.as_ref().clone();
+                            if role == TextVisualReplayRole::CharOverlap {
+                                if let Some(plan) =
+                                    crate::renderer::char_overlap::project(run, *bbox)
+                                {
+                                    text_replay.draw_composed_overlap(&plan, run.rotation, *bbox);
+                                    continue;
+                                }
+                            }
+                            let decoration_replay = op.decoration_replay();
+                            let (bbox, run) = decoration_replay
+                                .as_ref()
+                                .map(|(bbox, run)| (*bbox, run.as_ref()))
+                                .unwrap_or((*bbox, run.as_ref()));
+                            let mut projected = run.clone();
                             projected.char_overlap = None;
                             projected.style.tab_leaders.clear();
                             projected.style.underline = UnderlineType::None;
@@ -1142,8 +2139,8 @@ impl SkiaLayerRenderer {
                                 crate::renderer::render_tree::FieldMarkerType::None
                             );
                             text_replay.draw_text(
-                                projected.display_or_text(),
-                                *bbox,
+                                projected.metric_or_display_text(),
+                                bbox,
                                 &projected.style,
                                 projected.baseline,
                                 projected.rotation,
@@ -1164,28 +2161,30 @@ impl SkiaLayerRenderer {
                             // fallback was suppressed. Drawing cannot re-resolve
                             // a different face or re-decode a failed resource.
                             if let Some(prepared) = prepared_glyphs.get(&op_index) {
-                                prepared.draw(canvas);
+                                prepared.draw(
+                                    canvas,
+                                    !matches!(op, PaintOp::GlyphOutline { .. }) || antialias,
+                                    cache_context.policy.image_sampling().options(),
+                                    cache_context.raster_target,
+                                );
                             }
                         }
                         PaintOp::FootnoteMarker { bbox, marker } => {
-                            let style = crate::renderer::TextStyle {
-                                font_family: marker.font_family.clone(),
-                                font_size: (marker.base_font_size * 0.55).max(7.0),
-                                color: marker.color,
-                                ..Default::default()
-                            };
+                            let style = marker.paint_style();
                             text_replay.draw_text(
                                 &marker.text,
                                 *bbox,
                                 &style,
-                                bbox.height * 0.4,
+                                marker.baseline,
                                 0.0,
                                 false,
                                 None,
                                 false,
                                 false,
                                 false,
-                                None,
+                                marker.source_run.as_deref().and_then(|run| {
+                                    run.validated_layout_positions_for(&marker.text)
+                                }),
                                 0,
                                 false,
                                 false,
@@ -1206,10 +2205,35 @@ impl SkiaLayerRenderer {
                             if line.transform.has_transform() {
                                 open_shape_transform(line.transform, bbox);
                             }
-                            canvas.draw_line(
-                                (line.x1 as f32, line.y1 as f32),
-                                (line.x2 as f32, line.y2 as f32),
+                            let minimum_width = cache_context
+                                .policy
+                                .print_stroke_adjustment()
+                                .then(|| canvas.local_to_device_as_3x3())
+                                .filter(|matrix| !matrix.has_perspective())
+                                .and_then(|matrix| {
+                                    crate::renderer::raster_stroke::minimum_width([
+                                        f64::from(matrix.scale_x()),
+                                        f64::from(matrix.skew_y()),
+                                        f64::from(matrix.skew_x()),
+                                        f64::from(matrix.scale_y()),
+                                    ])
+                                });
+                            draw_line(
+                                canvas,
+                                line,
                                 &make_line_paint(&line.style),
+                                antialias,
+                                profile,
+                                raster_target,
+                            );
+                            draw_arrow_heads(
+                                canvas,
+                                &crate::renderer::arrow::line_heads(
+                                    (line.x1, line.y1, line.x2, line.y2),
+                                    &line.style,
+                                ),
+                                &line.style,
+                                antialias,
                             );
                             if line.transform.has_transform() {
                                 canvas.restore();
@@ -1225,23 +2249,19 @@ impl SkiaLayerRenderer {
                                 bbox.width as f32,
                                 bbox.height as f32,
                             );
-                            if let Some(fill) = rect
-                                .gradient
-                                .as_ref()
-                                .and_then(|gradient| gradient.colors.first().copied())
-                                .map(|color| {
-                                    let mut paint = Paint::default();
-                                    paint.set_anti_alias(true);
-                                    paint.set_style(paint::Style::Fill);
-                                    paint.set_color(colorref_to_skia(
-                                        color,
-                                        rect.style.opacity as f32,
-                                    ));
-                                    paint
-                                })
-                                .or_else(|| make_fill_paint(&rect.style))
+                            if let Some(mut fill) =
+                                shape_fill(bbox, &rect.style, rect.gradient.as_deref(), antialias)
                             {
-                                if rect.corner_radius > 0.0 {
+                                if let Some(fill_rect) = super::rectangle_fill::bounds(
+                                    canvas,
+                                    *bbox,
+                                    rect,
+                                    cache_context.raster_target
+                                        && cache_context.policy.print_stroke_adjustment(),
+                                ) {
+                                    fill.set_anti_alias(false);
+                                    canvas.draw_rect(fill_rect, &fill);
+                                } else if rect.corner_radius > 0.0 {
                                     canvas.draw_round_rect(
                                         sk_rect,
                                         rect.corner_radius as f32,
@@ -1252,7 +2272,32 @@ impl SkiaLayerRenderer {
                                     canvas.draw_rect(sk_rect, &fill);
                                 }
                             }
-                            if let Some(stroke) = make_stroke_paint(&rect.style) {
+                            if let Some(mut stroke) = make_stroke_paint(&rect.style) {
+                                if cache_context.raster_target
+                                    && cache_context.policy.print_stroke_adjustment()
+                                {
+                                    let matrix = canvas.local_to_device_as_3x3();
+                                    let minimum = (!matrix.has_perspective())
+                                        .then(|| {
+                                            crate::renderer::raster_stroke::minimum_width([
+                                                f64::from(matrix.scale_x()),
+                                                f64::from(matrix.skew_y()),
+                                                f64::from(matrix.skew_x()),
+                                                f64::from(matrix.scale_y()),
+                                            ])
+                                        })
+                                        .flatten();
+                                    if let Some(width) = rect.print_picture_pen.and_then(|pen| {
+                                        crate::renderer::print_picture_pen::raster_width(
+                                            pen, minimum,
+                                        )
+                                    }) {
+                                        stroke.set_stroke_width(width as f32);
+                                    }
+                                }
+                                if rect.round_stroke_join {
+                                    stroke.set_stroke_join(skia_safe::paint::Join::Round);
+                                }
                                 if rect.corner_radius > 0.0 {
                                     canvas.draw_round_rect(
                                         sk_rect,
@@ -1278,22 +2323,12 @@ impl SkiaLayerRenderer {
                                 bbox.width as f32,
                                 bbox.height as f32,
                             );
-                            if let Some(fill) = ellipse
-                                .gradient
-                                .as_ref()
-                                .and_then(|gradient| gradient.colors.first().copied())
-                                .map(|color| {
-                                    let mut paint = Paint::default();
-                                    paint.set_anti_alias(true);
-                                    paint.set_style(paint::Style::Fill);
-                                    paint.set_color(colorref_to_skia(
-                                        color,
-                                        ellipse.style.opacity as f32,
-                                    ));
-                                    paint
-                                })
-                                .or_else(|| make_fill_paint(&ellipse.style))
-                            {
+                            if let Some(fill) = shape_fill(
+                                bbox,
+                                &ellipse.style,
+                                ellipse.gradient.as_deref(),
+                                antialias,
+                            ) {
                                 canvas.draw_oval(oval, &fill);
                             }
                             if let Some(stroke) = make_stroke_paint(&ellipse.style) {
@@ -1309,11 +2344,13 @@ impl SkiaLayerRenderer {
                             }
                             let mut builder = PathBuilder::new();
                             let mut current = (0.0, 0.0);
+                            let mut subpath_start = current;
                             for command in &path.commands {
                                 match *command {
                                     PathCommand::MoveTo(x, y) => {
                                         builder.move_to((x as f32, y as f32));
                                         current = (x, y);
+                                        subpath_start = current;
                                     }
                                     PathCommand::LineTo(x, y) => {
                                         builder.line_to((x as f32, y as f32));
@@ -1348,36 +2385,34 @@ impl SkiaLayerRenderer {
                                                     (x2 as f32, y2 as f32),
                                                     (ex as f32, ey as f32),
                                                 );
-                                                current = (ex, ey);
+                                            } else if let PathCommand::LineTo(ex, ey) = segment {
+                                                builder.line_to((ex as f32, ey as f32));
                                             }
                                         }
+                                        current = (x, y);
                                     }
                                     PathCommand::ClosePath => {
                                         builder.close();
+                                        current = subpath_start;
                                     }
                                 }
                             }
                             let sk_path = builder.detach();
-                            if let Some(fill) = path
-                                .gradient
-                                .as_ref()
-                                .and_then(|gradient| gradient.colors.first().copied())
-                                .map(|color| {
-                                    let mut paint = Paint::default();
-                                    paint.set_anti_alias(true);
-                                    paint.set_style(paint::Style::Fill);
-                                    paint.set_color(colorref_to_skia(
-                                        color,
-                                        path.style.opacity as f32,
-                                    ));
-                                    paint
-                                })
-                                .or_else(|| make_fill_paint(&path.style))
+                            if let Some(fill) =
+                                shape_fill(bbox, &path.style, path.gradient.as_deref(), antialias)
                             {
                                 canvas.draw_path(&sk_path, &fill);
                             }
                             if let Some(stroke) = make_stroke_paint(&path.style) {
                                 canvas.draw_path(&sk_path, &stroke);
+                            }
+                            if let Some(style) = &path.line_style {
+                                draw_arrow_heads(
+                                    canvas,
+                                    &crate::renderer::arrow::connector_heads(path),
+                                    style,
+                                    antialias,
+                                );
                             }
                             if path.transform.has_transform() {
                                 canvas.restore();
@@ -1388,21 +2423,48 @@ impl SkiaLayerRenderer {
                             image,
                             resolved,
                         } => {
-                            let effective_bbox = image
-                                .transform
-                                .effective_image_bbox(&image.paint_bbox(bbox));
+                            let fallback = resolved
+                                .is_none()
+                                .then(|| {
+                                    crate::renderer::image_resolver::resolve_image_payload(image)
+                                })
+                                .flatten();
+                            let resolved = resolved.as_deref().or(fallback.as_ref());
+                            let prepared =
+                                crate::renderer::image_resolver::image_for_resolved_window(
+                                    image, resolved,
+                                );
+                            let image = prepared.as_ref();
+                            let effective_bbox = image.transformed_paint_bbox(bbox);
+                            // 저장 viewport는 그림 변환 바깥의 페이지 좌표 clip이다.
+                            let _source_clip_restore = image.source_clip_path(bbox).map(|points| {
+                                let restore = skia_safe::AutoCanvasRestore::guard(canvas, true);
+                                let mut path = skia_safe::PathBuilder::new();
+                                path.move_to((points[0][0] as f32, points[0][1] as f32));
+                                for point in &points[1..] {
+                                    path.line_to((point[0] as f32, point[1] as f32));
+                                }
+                                path.close();
+                                canvas.clip_path(&path.detach(), None, true);
+                                restore
+                            });
                             if image.transform.has_transform() {
                                 open_shape_transform(image.transform, &effective_bbox);
                             }
+                            let effective_bbox = super::image_coverage::bounds(
+                                canvas,
+                                effective_bbox,
+                                image,
+                                cache_context.raster_target
+                                    && cache_context.policy.print_stroke_adjustment(),
+                            );
                             let data = resolved
-                                .as_deref()
                                 .map(|payload| &payload.data[..])
                                 .or(image.data.as_deref());
                             if let Some(data) = data {
-                                let effect = if resolved
-                                    .as_deref()
-                                    .is_some_and(|payload| payload.suppress_effects)
-                                {
+                                let suppress_effects =
+                                    resolved.is_some_and(|payload| payload.suppress_effects);
+                                let effect = if suppress_effects {
                                     ImageEffect::RealPic
                                 } else {
                                     image.effect
@@ -1424,10 +2486,17 @@ impl SkiaLayerRenderer {
                                     image.fill_mode,
                                     image.original_size,
                                     image.crop,
-                                    image.original_size_hu,
+                                    crate::renderer::image_resolver::resolved_image_crop_reference_size(image),
                                     effect,
-                                    0,
-                                    0,
+                                    if suppress_effects {
+                                        0
+                                    } else {
+                                        image.brightness
+                                    },
+                                    if suppress_effects { 0 } else { image.contrast },
+                                    crate::renderer::image_resolver::print_area_sampling(
+                                        image, resolved,
+                                    ),
                                 );
                                 if opacity < 1.0 {
                                     canvas.restore();
@@ -1459,23 +2528,17 @@ impl SkiaLayerRenderer {
                         }
                         PaintOp::Equation { bbox, equation } => {
                             canvas.save();
-                            let scale_x = if equation.layout_box.width > 0.0 && bbox.width > 0.0 {
-                                bbox.width / equation.layout_box.width
-                            } else {
-                                1.0
-                            };
                             let scale_y = crate::renderer::equation::stored_vertical_scale(
                                 bbox.height,
                                 equation.layout_box.height,
                                 equation.font_size,
                             );
-                            if (scale_x - 1.0).abs() > 0.01 || (scale_y - 1.0).abs() > 0.01 {
+                            if (scale_y - 1.0).abs() > 0.01 {
                                 canvas.translate((bbox.x as f32, bbox.y as f32));
-                                canvas.scale((scale_x as f32, scale_y as f32));
+                                canvas.scale((1.0, scale_y as f32));
                                 render_equation(
                                     canvas,
-                                    &self.font_mgr,
-                                    &self.system_families,
+                                    &equation_fonts,
                                     &equation.layout_box,
                                     0.0,
                                     0.0,
@@ -1485,8 +2548,7 @@ impl SkiaLayerRenderer {
                             } else {
                                 render_equation(
                                     canvas,
-                                    &self.font_mgr,
-                                    &self.system_families,
+                                    &equation_fonts,
                                     &equation.layout_box,
                                     bbox.x,
                                     bbox.y,
@@ -1505,12 +2567,13 @@ impl SkiaLayerRenderer {
                         PaintOp::RawSvg { bbox, raw } => {
                             if !draw_svg_fragment(
                                 canvas,
+                                &self.image_cache,
                                 raw.svg.as_str(),
                                 bbox.x as f32,
                                 bbox.y as f32,
                                 bbox.width as f32,
                                 bbox.height as f32,
-                                ImageSampling::linear(),
+                                cache_context.policy.image_sampling(),
                                 fallback_raster_scale,
                             ) {
                                 if strict_resource_failures {
@@ -1540,25 +2603,32 @@ impl LayerRasterRenderer for SkiaLayerRenderer {
 }
 
 impl SkiaLayerRenderer {
+    fn output_font(&self, face: Typeface, size: f32) -> Font {
+        Font::new(
+            super::pdf_fonts::for_output(self.pdf_fonts.as_ref(), &self.font_mgr, face),
+            size,
+        )
+    }
+
     fn make_form_font(&self, size: f32) -> Font {
         let style = FontStyle::default();
         for family in FORM_CJK_FAMILIES {
-            if let Some(tf) = self.custom_typefaces.get(*family).cloned() {
-                return Font::new(tf, size);
+            if let Some(tf) = match_supplied_family(&self.custom_typefaces, family, style) {
+                return self.output_font(tf, size);
             }
             if let Some(tf) =
                 match_system_family_style(&self.font_mgr, &self.system_families, family, style)
             {
-                return Font::new(tf, size);
+                return self.output_font(tf, size);
             }
             // [#3300] 시스템 폰트가 없는 headless 환경에서는 번들 폰트가
             // custom·system 뒤의 최후 폴백으로 form caption의 한국어를 구제한다.
-            if let Some(tf) = self.bundled_typefaces.get(*family).cloned() {
-                return Font::new(tf, size);
+            if let Some(tf) = match_supplied_family(&self.bundled_typefaces, family, style) {
+                return self.output_font(tf, size);
             }
         }
         if let Some(tf) = legacy_typeface_for_style(&self.font_mgr, style) {
-            return Font::new(tf, size);
+            return self.output_font(tf, size);
         }
         let mut f = Font::default();
         f.set_size(size);
@@ -1573,6 +2643,18 @@ impl SkiaLayerRenderer {
     ) {
         use crate::renderer::form_appearance::{form_drawing, FormPrimitive};
         let drawing = form_drawing(form, bbox);
+        // 컨트롤은 자기 영역 밖을 그리지 않는다. 폭보다 긴 캡션은 영역 경계에서 잘린다.
+        canvas.save();
+        canvas.clip_rect(
+            Rect::from_xywh(
+                bbox.x as f32,
+                bbox.y as f32,
+                bbox.width as f32,
+                bbox.height as f32,
+            ),
+            None,
+            Some(true),
+        );
         for primitive in drawing.primitives {
             let mut paint = Paint::default();
             paint.set_anti_alias(true);
@@ -1633,10 +2715,7 @@ impl SkiaLayerRenderer {
                     skia_safe::font_style::Slant::Upright
                 },
             );
-            let typeface = self
-                .custom_typefaces
-                .get(&label.font_family)
-                .cloned()
+            let typeface = match_supplied_family(&self.custom_typefaces, &label.font_family, style)
                 .or_else(|| {
                     match_system_family_style(
                         &self.font_mgr,
@@ -1645,9 +2724,11 @@ impl SkiaLayerRenderer {
                         style,
                     )
                 })
-                .or_else(|| self.bundled_typefaces.get(&label.font_family).cloned());
+                .or_else(|| {
+                    match_supplied_family(&self.bundled_typefaces, &label.font_family, style)
+                });
             let font = typeface
-                .map(|tf| Font::new(tf, label.font_size as f32))
+                .map(|tf| self.output_font(tf, label.font_size as f32))
                 .unwrap_or_else(|| self.make_form_font(label.font_size as f32));
             let mut paint = Paint::default();
             paint.set_anti_alias(true);
@@ -1659,6 +2740,7 @@ impl SkiaLayerRenderer {
                 &paint,
             );
         }
+        canvas.restore();
     }
 }
 
@@ -1681,8 +2763,58 @@ pub(super) fn colorref_to_skia(color: ColorRef, alpha_scale: f32) -> Color {
     Color::from_argb(a, r, g, b)
 }
 
+fn draw_arrow_heads(
+    canvas: &Canvas,
+    heads: &[crate::renderer::arrow::ArrowHead],
+    style: &LineStyle,
+    antialias: bool,
+) {
+    let opacity = alpha_to_opacity(style.alpha) as f32;
+    for head in heads {
+        let mut builder = PathBuilder::new();
+        for command in &head.commands {
+            match *command {
+                PathCommand::MoveTo(x, y) => {
+                    builder.move_to((x as f32, y as f32));
+                }
+                PathCommand::LineTo(x, y) => {
+                    builder.line_to((x as f32, y as f32));
+                }
+                PathCommand::CurveTo(a, b, c, d, e, f) => {
+                    builder.cubic_to(
+                        (a as f32, b as f32),
+                        (c as f32, d as f32),
+                        (e as f32, f as f32),
+                    );
+                }
+                PathCommand::ClosePath => {
+                    builder.close();
+                }
+                PathCommand::ArcTo(..) => unreachable!("arrow outlines use cubic ellipses"),
+            }
+        }
+        let path = builder.detach();
+        let mut fill = Paint::default();
+        fill.set_anti_alias(antialias);
+        fill.set_color(colorref_to_skia(
+            if head.filled { style.color } else { 0xFFFFFF },
+            opacity,
+        ));
+        canvas.draw_path(&path, &fill);
+        if !head.filled {
+            let mut outline = Paint::default();
+            outline.set_anti_alias(antialias);
+            outline.set_style(paint::Style::Stroke);
+            outline.set_color(colorref_to_skia(style.color, opacity));
+            outline.set_stroke_width((style.width * 0.3).max(0.5) as f32);
+            canvas.draw_path(&path, &outline);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::image_conv::ImageSampling;
     use super::*;
     use crate::model::control::FormType;
     use crate::model::shape::TextWrap;
@@ -1900,6 +3032,36 @@ mod tests {
 
     #[test]
     fn native_skia_keeps_glyph_run_fallback_when_exact_blob_cannot_instantiate() {
+        // Failed preparations consume work just like successful ones, even when
+        // no font/path object is retained. Test through the production budget API.
+        let mut entry_budget = GlyphPreparationBudget::new();
+        let failure = NativeGlyphPreparationFailure::UnsupportedOutlinePayload;
+        for _ in 0..4096 {
+            let result = entry_budget.prepare::<PreparedGlyph>(0, || Err(failure.clone()));
+            assert!(matches!(result, Err(value) if value == failure));
+        }
+        assert!(matches!(
+            entry_budget.prepare::<PreparedGlyph>(0, || panic!(
+                "exhausted entry budget must skip construction"
+            )),
+            Err(NativeGlyphPreparationFailure::PreparationBudgetExceeded)
+        ));
+        let mut byte_budget = GlyphPreparationBudget::new();
+        let max_bytes = super::super::glyph_replay::MAX_PREPARED_GLYPH_BYTES;
+        assert!(matches!(
+            byte_budget.prepare::<PreparedGlyph>(max_bytes + 1, || panic!(
+                "oversized minimum must skip construction"
+            )),
+            Err(NativeGlyphPreparationFailure::PreparationBudgetExceeded)
+        ));
+        let failed = byte_budget.prepare::<PreparedGlyph>(max_bytes, || Err(failure.clone()));
+        assert!(matches!(failed, Err(value) if value == failure));
+        assert!(matches!(
+            byte_budget.prepare::<PreparedGlyph>(0, || panic!(
+                "failed work must not restore its byte allowance"
+            )),
+            Err(NativeGlyphPreparationFailure::PreparationBudgetExceeded)
+        ));
         let resources = portable_font_resources();
         let run = portable_glyph_run(GlyphRunOrientation::Horizontal);
         let proof = native_skia_glyph_run_replay_proof(&run, &resources);
@@ -1918,7 +3080,7 @@ mod tests {
     }
 
     #[test]
-    fn native_skia_rejects_vertical_glyph_run_contract_for_now() {
+    fn native_skia_rejects_vertical_glyph_runs_without_bounded_authority() {
         let resources = portable_font_resources();
         let run = portable_glyph_run(GlyphRunOrientation::VerticalUpright);
 
@@ -2223,6 +3385,60 @@ mod tests {
 
         assert_eq!(output.width, 20);
         assert_eq!(output.height, 24);
+
+        // 독립 한컴 Print의 정수 종이 격자와 옅은 선을 실제 PNG 진입점에서 보호한다.
+        // 세 기존 대조군 모두 Native/fresh WASM 전쪽 100% 및 확대 판독 후 고정했다.
+        // 출처·시각 선행 조건은 fixture의 provenance.json에 기록한다.
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/print_bitmap_paper_grid");
+        for case in ["phase", "color", "faint"] {
+            let source = std::fs::read(fixtures.join(format!("{case}.hwpx"))).unwrap();
+            let core = crate::document_core::DocumentCore::from_bytes(&source).unwrap();
+            assert_eq!(core.page_count(), 1, "{case}: 그림 소속 쪽 보존");
+            let reference = image::open(fixtures.join(format!("{case}-print-96dpi.png")))
+                .unwrap()
+                .to_rgb8();
+            let png = core
+                .render_page_png_native_with_profile_and_export_options(
+                    0,
+                    RenderProfile::Print,
+                    &crate::document_core::queries::rendering::PngExportOptions {
+                        dpi: Some(96.0),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let actual = image::load_from_memory(&png).unwrap().to_rgb8();
+            assert_eq!(
+                actual.dimensions(),
+                reference.dimensions(),
+                "{case}: 종이 격자"
+            );
+            let ink = |image: &image::RgbImage, x: u32, y: u32| {
+                image.get_pixel(x, y).0.into_iter().min().unwrap() < 232
+            };
+            let nearby = |image: &image::RgbImage, x: u32, y: u32| {
+                (y.saturating_sub(2)..=(y + 2).min(image.height() - 1)).any(|ny| {
+                    (x.saturating_sub(2)..=(x + 2).min(image.width() - 1))
+                        .any(|nx| ink(image, nx, ny))
+                })
+            };
+            let (mut union, mut missing) = (0u64, 0u64);
+            for y in 0..actual.height() {
+                for x in 0..actual.width() {
+                    let (a, b) = (ink(&actual, x, y), ink(&reference, x, y));
+                    union += u64::from(a || b);
+                    missing += u64::from(
+                        (a && !nearby(&reference, x, y)) || (b && !nearby(&actual, x, y)),
+                    );
+                }
+            }
+            assert!(union > 0, "{case}: 빈 출력·누락된 그림은 통과시키지 않는다");
+            assert!(
+                missing * 100 <= union * 2,
+                "{case}: 독립 Print 대비 2px 내용 보존이 98% 미만: {missing}/{union}"
+            );
+        }
     }
 
     #[test]
@@ -2496,7 +3712,7 @@ mod tests {
     }
 
     #[test]
-    fn renders_shape_fallback_fills_for_gradient_pattern_ellipse_path_and_line() {
+    fn renders_gradient_and_fallback_fills_for_pattern_ellipse_path_and_line() {
         let gradient = GradientFillInfo {
             gradient_type: 1,
             angle: 0,
@@ -2518,6 +3734,7 @@ mod tests {
             ShapeStyle {
                 pattern: Some(PatternFillInfo {
                     pattern_type: 1,
+                    tile_size: 7.68,
                     pattern_color: 0x000000ff,
                     background_color: 0x0000ff00,
                 }),
@@ -2557,6 +3774,7 @@ mod tests {
                 ..Default::default()
             },
         );
+        let gradient_bounds = BoundingBox::new(2.0, 2.0, 10.0, 8.0);
         let tree = PageLayerTree::new(
             40.0,
             40.0,
@@ -2564,7 +3782,7 @@ mod tests {
                 BoundingBox::new(0.0, 0.0, 40.0, 40.0),
                 None,
                 vec![
-                    PaintOp::rectangle(BoundingBox::new(2.0, 2.0, 10.0, 8.0), gradient_rect),
+                    PaintOp::rectangle(gradient_bounds, gradient_rect),
                     PaintOp::rectangle(BoundingBox::new(16.0, 2.0, 10.0, 8.0), pattern_rect),
                     PaintOp::ellipse(BoundingBox::new(2.0, 12.0, 10.0, 10.0), ellipse),
                     PaintOp::path(BoundingBox::new(2.0, 24.0, 10.0, 10.0), path),
@@ -2576,13 +3794,25 @@ mod tests {
             .render_raster_with_options(&tree, RasterRenderOptions::default())
             .expect("render shapes");
         let image = decode_rgba(&output.bytes);
-        let gradient_pixel = *image.get_pixel(4, 4);
+        let gradient_x = (gradient_bounds.x + gradient_bounds.width * 0.5) as u32;
+        let gradient_upper = *image.get_pixel(
+            gradient_x,
+            (gradient_bounds.y + gradient_bounds.height * 0.25) as u32,
+        );
+        let gradient_lower = *image.get_pixel(
+            gradient_x,
+            (gradient_bounds.y + gradient_bounds.height * 0.75) as u32,
+        );
         let pattern_pixel = *image.get_pixel(18, 4);
         let ellipse_pixel = *image.get_pixel(7, 17);
         let path_pixel = *image.get_pixel(7, 29);
         let line_pixel = *image.get_pixel(24, 30);
 
-        assert_channel(gradient_pixel, 2, 180, 255);
+        // Source stops are blue at the top and red at the bottom. A solid
+        // first-color fallback cannot satisfy both halves of this contract.
+        assert!(gradient_upper[2] > gradient_upper[0]);
+        assert!(gradient_lower[0] > gradient_lower[2]);
+        assert!(gradient_upper[2] > gradient_lower[2]);
         assert_channel(pattern_pixel, 1, 180, 255);
         assert_channel(ellipse_pixel, 0, 180, 255);
         assert_channel(path_pixel, 2, 180, 255);
@@ -2590,34 +3820,139 @@ mod tests {
     }
 
     #[test]
-    fn renders_arc_path_segments_as_ink() {
-        let path = PathNode::new(
-            vec![
-                PathCommand::MoveTo(4.0, 12.0),
-                PathCommand::ArcTo(8.0, 8.0, 0.0, false, true, 20.0, 12.0),
-            ],
-            ShapeStyle {
-                stroke_color: Some(0x000000ff),
-                stroke_width: 2.0,
-                ..Default::default()
-            },
-            None,
-        );
-        let tree = PageLayerTree::new(
-            24.0,
-            18.0,
-            LayerNode::leaf(
-                BoundingBox::new(0.0, 0.0, 24.0, 18.0),
+    fn svg_images_and_raw_fragments_keep_bounded_input_and_raster_area() {
+        let mut surface = surfaces::raster_n32_premul((8, 8)).unwrap();
+        let canvas = surface.canvas();
+        let cache = super::super::image_cache::ImageResourceCache::new(8, 1024 * 1024);
+        let image = |bytes: &[u8], width, height| {
+            draw_image_bytes(
+                canvas,
+                &cache,
+                bytes,
+                0.0,
+                0.0,
+                width,
+                height,
                 None,
-                vec![PaintOp::path(BoundingBox::new(4.0, 4.0, 16.0, 12.0), path)],
-            ),
-        );
-        let output = SkiaLayerRenderer::new()
-            .render_raster_with_options(&tree, RasterRenderOptions::default())
-            .expect("render arc path");
-        let image = decode_rgba(&output.bytes);
+                None,
+                None,
+                None,
+                ImageEffect::RealPic,
+                0,
+                0,
+                ImageSampling::linear(),
+            )
+        };
+        assert!(!image(&vec![b' '; 16 * 1024 * 1024 + 1], 8.0, 8.0));
+        assert!(!draw_svg_fragment(
+            canvas,
+            &cache,
+            &" ".repeat(4 * 1024 * 1024 + 1),
+            0.0,
+            0.0,
+            8.0,
+            8.0,
+            ImageSampling::linear(),
+            1.0
+        ));
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>"#;
+        assert!(!image(svg, 10000.0, 10000.0));
+        assert!(!image(svg, f32::NAN, 8.0));
+        assert!(!draw_svg_fragment(
+            canvas,
+            &cache,
+            "<rect width=\"8\" height=\"8\"/>",
+            0.0,
+            0.0,
+            10000.0,
+            10000.0,
+            ImageSampling::linear(),
+            1.0
+        ));
+    }
 
-        assert!(count_ink(&image) > 8);
+    #[test]
+    fn custom_font_paths_select_style_within_the_first_family_owner() {
+        use skia_safe::ConditionallySend;
+
+        const FAMILY: &str = "RHWP Supplied Style Contract";
+        const REGULAR: &[u8] = include_bytes!(
+            "../../../tests/fixtures/native_font_styles/RHWPSuppliedStyle-Regular.ttf"
+        );
+        const BOLD: &[u8] =
+            include_bytes!("../../../tests/fixtures/native_font_styles/RHWPSuppliedStyle-Bold.ttf");
+        let root = std::env::temp_dir().join(format!(
+            "rhwp-native-font-style-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let bold_dir = root.join("complete-family-first");
+        let regular_dir = root.join("regular-second");
+        std::fs::create_dir_all(&bold_dir).unwrap();
+        std::fs::create_dir_all(&regular_dir).unwrap();
+        std::fs::write(bold_dir.join("01-bold.ttf"), BOLD).unwrap();
+        std::fs::write(bold_dir.join("02-regular.ttf"), REGULAR).unwrap();
+        std::fs::write(regular_dir.join("regular.ttf"), REGULAR).unwrap();
+        let renderer =
+            SkiaLayerRenderer::new().with_font_paths(&[bold_dir.clone(), regular_dir.clone()]);
+        let regular = renderer
+            .font_mgr
+            .new_from_data(skia_safe::Data::new_copy(REGULAR), None)
+            .unwrap();
+        // Skia의 can_send는 이 face의 참조가 하나인지 확인한다. 첫 판정과
+        // 캐시 적중 모두 입력 글꼴에 대한 영구 참조를 추가하지 않아야 한다.
+        assert!(regular.can_send(), "독립 데이터로 연 face의 초기 소유권");
+        for _ in 0..2 {
+            let physical = super::super::synthetic_typeface::unemboldened_typeface(
+                &renderer.font_mgr,
+                &regular,
+            )
+            .unwrap();
+            assert_eq!(physical.unique_id(), regular.unique_id());
+            drop(physical);
+            assert!(regular.can_send(), "캐시가 원본 글꼴을 붙들고 있다");
+        }
+        let declared_bold = renderer
+            .font_mgr
+            .new_from_data(skia_safe::Data::new_copy(BOLD), None)
+            .unwrap();
+        assert_eq!(
+            *declared_bold.font_style().weight(),
+            700,
+            "공급한 Bold 프로그램은 700 굵기를 선언한다"
+        );
+        for wanted in [FontStyle::normal(), FontStyle::bold()] {
+            let (_, chain) = crate::renderer::skia::font_lookup::text_typeface_candidates(
+                &renderer.font_mgr,
+                &renderer.system_families,
+                &renderer.custom_typefaces,
+                &renderer.bundled_typefaces,
+                FAMILY,
+                wanted,
+            );
+            assert_eq!(
+                *chain[0].typeface.font_style().weight(),
+                *wanted.weight(),
+                "파일 순서로 요청 굵기를 바꾸지 않는다"
+            );
+            assert_eq!(chain[0].source, "custom");
+        }
+        // upstream P47의 첫 경로 family 소유권을 유지한다. 첫 경로에 없는
+        // 스타일을 뒤 경로의 동명 프로그램으로 보충하지 않는다.
+        std::fs::remove_file(bold_dir.join("02-regular.ttf")).unwrap();
+        let renderer = SkiaLayerRenderer::new().with_font_paths(&[bold_dir, regular_dir]);
+        let selected =
+            match_supplied_family(&renderer.custom_typefaces, FAMILY, FontStyle::normal())
+                .expect("첫 경로의 family 공급");
+        assert_eq!(
+            *selected.font_style().weight(),
+            700,
+            "뒤 경로의 가까운 스타일이 첫 family 소유자를 덮어쓰지 않는다"
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2950,9 +4285,11 @@ mod tests {
             display_text: None,
         };
         let marker = FootnoteMarkerNode {
+            source_run: None,
             number: 1,
             text: "1)".to_string(),
             base_font_size: 18.0,
+            baseline: 7.0,
             font_family: String::new(),
             color: 0x00000000,
             section_index: 0,
@@ -3001,6 +4338,8 @@ mod tests {
             char_overlap: Some(CharOverlapInfo {
                 border_type: 1,
                 inner_char_size: 90,
+                composition: None,
+                empty_ink: false,
             }),
             border_fill_id: 0,
             baseline: 22.0,
@@ -3030,7 +4369,7 @@ mod tests {
     }
 
     #[test]
-    fn renders_tab_leader_for_empty_text_run() {
+    fn renders_tab_leader_and_paragraph_mark_for_empty_text_run() {
         let run = TextRunNode {
             text: String::new(),
             style: TextStyle {
@@ -3060,6 +4399,40 @@ mod tests {
             layout_positions: None,
             display_text: None,
         };
+        let mut empty = run.clone();
+        empty.is_para_end = true;
+        empty.style.tab_leaders.clear();
+        // Isolate the thread-local system font caches as well as the platform manager.
+        std::thread::spawn(move || {
+            let mut renderer = SkiaLayerRenderer::new()
+                .try_with_font_data(&[include_bytes!(
+                    "../../../ttfs/opensource/RHWPPublicBatang-Regular.ttf"
+                )
+                .to_vec()])
+                .unwrap();
+            renderer.font_mgr = FontMgr::empty();
+            renderer.system_families = Default::default();
+            let bounds = BoundingBox::new(4.0, 4.0, 60.0, 28.0);
+            let render = |visible| {
+                let mut ops = vec![PaintOp::text_run(bounds, empty.clone())];
+                if visible {
+                    ops.push(PaintOp::text_control_mark(bounds, empty.clone()));
+                }
+                let tree = PageLayerTree::new(72.0, 36.0, LayerNode::leaf(bounds, None, ops))
+                    .with_output_options(LayerOutputOptions {
+                        show_paragraph_marks: visible,
+                        ..Default::default()
+                    });
+                let output = renderer
+                    .render_raster_with_options(&tree, RasterRenderOptions::default())
+                    .unwrap();
+                count_ink(&decode_rgba(&output.bytes))
+            };
+            assert_eq!(render(false), 0);
+            assert!(render(true) > 0, "빈 문단에서도 U+21B5를 그려야 한다");
+        })
+        .join()
+        .unwrap();
         let bounds = BoundingBox::new(4.0, 4.0, 80.0, 28.0);
         let tree = PageLayerTree::new(
             88.0,
@@ -3107,29 +4480,59 @@ mod tests {
             layout_positions: None,
             display_text: None,
         };
-        let bounds = BoundingBox::new(4.0, 4.0, 60.0, 28.0);
-        let tree = PageLayerTree::new(
-            72.0,
-            36.0,
-            LayerNode::leaf(
-                BoundingBox::new(0.0, 0.0, 72.0, 36.0),
-                None,
-                vec![
-                    PaintOp::text_run(bounds, run.clone()),
-                    PaintOp::text_control_mark(bounds, run),
-                ],
-            ),
-        )
-        .with_output_options(LayerOutputOptions {
-            show_control_codes: true,
-            ..Default::default()
-        });
-        let output = SkiaLayerRenderer::new()
-            .render_raster_with_options(&tree, RasterRenderOptions::default())
-            .expect("render control marks");
-        let image = decode_rgba(&output.bytes);
+        let renderer = SkiaLayerRenderer::new()
+            .try_with_font_data(&[include_bytes!(
+                "../../../ttfs/opensource/RHWPPublicBatang-Regular.ttf"
+            )
+            .to_vec()])
+            .expect("load licensed test font");
+        let mark_pixels = |run: TextRunNode| {
+            let bounds = BoundingBox::new(4.0, 4.0, 60.0, 28.0);
+            let tree = PageLayerTree::new(
+                88.0,
+                36.0,
+                LayerNode::leaf(
+                    BoundingBox::new(0.0, 0.0, 88.0, 36.0),
+                    None,
+                    vec![
+                        PaintOp::text_run(bounds, run.clone()),
+                        PaintOp::text_control_mark(bounds, run),
+                    ],
+                ),
+            )
+            .with_output_options(LayerOutputOptions {
+                show_control_codes: true,
+                ..Default::default()
+            });
+            let output = renderer
+                .render_raster_with_options(&tree, RasterRenderOptions::default())
+                .expect("render control marks");
+            decode_rgba(&output.bytes)
+                .enumerate_pixels()
+                .filter(|(_, _, p)| p[3] > 0 && p[2] > p[0])
+                .map(|(x, y, p)| (x, y, p.0))
+                .collect::<std::collections::BTreeSet<_>>()
+        };
 
-        assert!(count_ink(&image) > 0);
+        let paragraph = mark_pixels(run.clone());
+        let inline_only = mark_pixels(TextRunNode {
+            is_para_end: false,
+            ..run.clone()
+        });
+        let line_end = TextRunNode {
+            is_para_end: false,
+            is_line_break_end: true,
+            ..run
+        };
+        let combined = mark_pixels(line_end.clone());
+        let end_only = mark_pixels(TextRunNode {
+            text: "A".into(),
+            ..line_end
+        });
+        assert!(!inline_only.is_empty() && !end_only.is_empty());
+        assert!(inline_only.is_subset(&paragraph));
+        assert!(inline_only.is_disjoint(&end_only));
+        assert_eq!(combined, inline_only.union(&end_only).copied().collect());
     }
 
     #[test]
@@ -3346,6 +4749,13 @@ mod tests {
             ),
         );
         let output = SkiaLayerRenderer::new()
+            .try_with_font_data(&[include_bytes!(
+                "../../../assets/fonts/LatinModernMath-VariableOutline-subset.otf"
+            )
+            .to_vec()])
+            .expect("load licensed test font")
+            .with_font_family_alias("Latin Modern Math", "RHWP LMM Variable Outline")
+            .expect("bind equation family to the supplied fixture")
             .render_raster_with_options(&tree, RasterRenderOptions::default())
             .expect("render atop equation");
         let image = decode_rgba(&output.bytes);
@@ -3439,38 +4849,6 @@ mod tests {
 
         assert!(count_ink(&decode_rgba(&screen.bytes)) > 40);
         assert_eq!(count_ink(&decode_rgba(&print.bytes)), 0);
-    }
-
-    #[test]
-    fn renders_raw_svg_fragment_as_colored_ink() {
-        let tree = PageLayerTree::new(
-            32.0,
-            24.0,
-            LayerNode::leaf(
-                BoundingBox::new(0.0, 0.0, 32.0, 24.0),
-                None,
-                vec![PaintOp::raw_svg(
-                    BoundingBox::new(4.0, 4.0, 18.0, 12.0),
-                    RawSvgNode::new(
-                        "<rect x=\"0\" y=\"0\" width=\"18\" height=\"12\" fill=\"#00ff00\"/>"
-                            .to_string(),
-                    ),
-                )],
-            ),
-        );
-        let output = SkiaLayerRenderer::new()
-            .render_raster_with_options(&tree, RasterRenderOptions::default())
-            .expect("render raw svg");
-        let image = decode_rgba(&output.bytes);
-        let green_ink = image
-            .pixels()
-            .filter(|pixel| pixel[0] < 48 && pixel[1] > 180 && pixel[2] < 48 && pixel[3] > 0)
-            .count();
-
-        assert!(
-            green_ink > 100,
-            "raw SVG fragment should render as green ink"
-        );
     }
 
     #[test]

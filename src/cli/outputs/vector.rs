@@ -315,8 +315,12 @@ fn configure_svg_document(
 }
 
 pub(crate) fn export_svg(args: &[String]) -> i32 {
-    let (filtered_args, font_environment) = match super::font_environment_args(args) {
+    let (mut filtered_args, font_environment) = match super::font_environment_args(args) {
         Ok(options) => options,
+        Err(code) => return code,
+    };
+    let print_job_context = match super::print_job_context_arg(&mut filtered_args) {
+        Ok(context) => context,
         Err(code) => return code,
     };
     let args = filtered_args.as_slice();
@@ -333,7 +337,7 @@ pub(crate) fn export_svg(args: &[String]) -> i32 {
         respect_vpos_reset,
         hangul2024_compat,
         font_embed_mode,
-        font_paths,
+        mut font_paths,
         render_profile,
         backend,
         json_mode,
@@ -341,6 +345,13 @@ pub(crate) fn export_svg(args: &[String]) -> i32 {
         Ok(options) => options,
         Err(code) => return code,
     };
+    if print_job_context.is_some()
+        && (render_profile != Some(rhwp::paint::RenderProfile::Print)
+            || matches!(backend, SvgExportBackend::Legacy))
+    {
+        eprintln!("오류: --print-job-context는 레이어 --profile print와 함께 사용합니다.");
+        return EXIT_USAGE;
+    }
 
     // 파일 읽기
     let data = match fs::read(file_path) {
@@ -358,10 +369,15 @@ pub(crate) fn export_svg(args: &[String]) -> i32 {
         Ok(d) => d,
         Err(e) => return e.report(),
     };
-    if let Err(e) = doc.set_font_environment(font_environment) {
-        eprintln!("오류: 폰트 환경 적용 실패: {e}");
-        return EXIT_RUNTIME;
-    }
+    doc.set_print_job_context(print_job_context);
+    let font_supply =
+        match super::apply_font_environment(&mut doc, font_environment, &mut font_paths) {
+            Ok(supply) => supply,
+            Err(e) => {
+                eprintln!("오류: 폰트 환경 적용 실패: {e}");
+                return EXIT_RUNTIME;
+            }
+        };
 
     // [Task #741 후속] 외부 file path 그림 영역 영역 HWP file 영역 영역 같은 dir 영역
     // 영역 image 영역 영역 자동 load (basename 매칭).
@@ -380,6 +396,18 @@ pub(crate) fn export_svg(args: &[String]) -> i32 {
         respect_vpos_reset,
         hangul2024_compat,
     );
+
+    #[cfg(feature = "native-skia")]
+    if backend == SvgExportBackend::Layer {
+        // 같은 Native 공급의 PNG와 SVG는 실제 원본 프로그램의 전진을 함께 쓴다.
+        // 환경 JSON의 선택 신원만 적용하고 이 준비를 생략하면, HFT 표시 프로그램과
+        // 표가 없는 원본 TTF의 전진이 SVG에서만 내장 호환 폭으로 돌아간다.
+        let renderer = rhwp::renderer::skia::SkiaLayerRenderer::new().with_font_paths(&font_paths);
+        if let Err(error) = renderer.prepare_native_otf_fonts(&mut doc) {
+            eprintln!("오류: SVG 원본 글꼴 프로그램을 준비할 수 없습니다: {error}");
+            return EXIT_RUNTIME;
+        }
+    }
 
     let page_count = doc.page_count();
     if !json_mode {
@@ -447,6 +475,16 @@ pub(crate) fn export_svg(args: &[String]) -> i32 {
         overflow_cell_total += u64::from(page_overflow_cell_lines);
         match svg_result {
             Ok(mut svg) => {
+                if matches!(
+                    font_embed_mode,
+                    rhwp::renderer::svg::FontEmbedMode::None
+                        | rhwp::renderer::svg::FontEmbedMode::Style
+                ) && !font_supply.svg_style.is_empty()
+                {
+                    if let Some(end) = svg.find('>') {
+                        svg.insert_str(end + 1, &font_supply.svg_style);
+                    }
+                }
                 // 격자 오버레이 삽입
                 if let Some(mm) = grid_mm {
                     let origin_mm = match grid_origin {
@@ -467,9 +505,9 @@ pub(crate) fn export_svg(args: &[String]) -> i32 {
                     svg = insert_grid_overlay(&svg, mm, origin_mm);
                 }
                 let svg_filename = if page_count == 1 {
-                    format!("{}.svg", file_stem)
+                    super::output_file_name(&file_stem, ".svg")
                 } else {
-                    format!("{}_{:03}.svg", file_stem, page_num + 1)
+                    super::output_file_name(&file_stem, &format!("_{:03}.svg", page_num + 1))
                 };
                 let svg_path = output_path.join(&svg_filename);
 
@@ -517,6 +555,9 @@ pub(crate) fn export_svg(args: &[String]) -> i32 {
             "overflowCellLines": overflow_cell_total,
             "pages": manifest,
         });
+        if let Some(report) = &font_supply.report {
+            envelope["nativeFontSupply"] = report.clone();
+        }
         if let Some(environment) = doc.font_environment() {
             envelope["fontEnvironment"] =
                 serde_json::to_value(environment).expect("font environment JSON");
@@ -633,7 +674,7 @@ pub(crate) fn export_render_tree(args: &[String]) -> i32 {
         Ok(d) => d,
         Err(e) => return e.report(),
     };
-    if let Err(e) = doc.set_font_environment(font_environment) {
+    if let Err(e) = super::apply_font_environment(&mut doc, font_environment, &mut Vec::new()) {
         eprintln!("오류: 폰트 환경 적용 실패: {e}");
         return EXIT_RUNTIME;
     }

@@ -4,6 +4,209 @@
 
 ## [Unreleased]
 
+## [0.9.2] — 배포 준비
+
+HWP·HWPX를 편집하고 다시 열 때 표와 글상자의 배치를 보존하는 작업과, PDF 가져오기·내보내기 보정이 중심입니다. 배포 상태는 채널마다 확인할 수 있습니다.
+
+### 조판과 저장
+
+- 중첩 표의 이어받기·마지막 행, 셀 안 개체의 배치와 표 뒤 빈 문단의 쪽 소속을 보정했습니다. 연구노트처럼 한 문단에 표가 여럿 있는 문서에서는 셀을 편집한 뒤에도 표 순서가 보존됩니다. [#9495](https://github.com/edwardkim/rhwp/pull/9495) · [#9910](https://github.com/edwardkim/rhwp/pull/9910) · [#9922](https://github.com/edwardkim/rhwp/pull/9922)
+- HWP 저장 시 그림·개체의 연결 레코드를 보존하고, HWPX 재저장 시 줄·중첩 표·병합 셀의 배치를 보강했습니다. [#9304](https://github.com/edwardkim/rhwp/pull/9304) · [#9890](https://github.com/edwardkim/rhwp/pull/9890) · [#9923](https://github.com/edwardkim/rhwp/pull/9923)
+- 글꼴 선택과 기호, 수식 외곽, 차트의 값축과 범례 배치를 보정했습니다. [#9322](https://github.com/edwardkim/rhwp/pull/9322) · [#9444](https://github.com/edwardkim/rhwp/pull/9444) · [#9473](https://github.com/edwardkim/rhwp/pull/9473)
+- 문단 일부를 조판할 때 같은 인라인 로고가 중복 표시되는 문제를 해결했습니다. [#9929](https://github.com/edwardkim/rhwp/pull/9929)
+
+- 티베트어·미얀마어 겹자음과 선행 모음의 배치를 보정하고, HWP5 변경 추적 문단의 저장 줄을 보존합니다. [#9940](https://github.com/edwardkim/rhwp/pull/9940)
+
+### Studio와 Native 연동
+
+- 메모 편집과 인쇄, 누름틀 사이 이동, 긴 선택 범위, 그림을 포함한 링크의 편집·저장 재열기를 보강했습니다. 같은 색 형광펜을 다시 칠해 지울 수 있고, 들여쓰기의 입력 길이와 기존 서식 복사를 구분해 보존합니다. [#9183](https://github.com/edwardkim/rhwp/pull/9183) · [#9380](https://github.com/edwardkim/rhwp/pull/9380) · [#9424](https://github.com/edwardkim/rhwp/pull/9424) · [#9447](https://github.com/edwardkim/rhwp/pull/9447) · [#9578](https://github.com/edwardkim/rhwp/pull/9578) · [#9821](https://github.com/edwardkim/rhwp/pull/9821)
+- Windows 참조 편집기의 한글 조합과 연속 삭제 응답을 개선했고, 공용 Native 편집 명령·렌더링 연결을 확대했습니다. 이 릴리즈의 Native 범위는 연동 API와 참조 구현까지입니다. 완성 앱의 설치 패키지와 서명은 각 다운스트림 프로젝트에서 다룹니다. [#9616](https://github.com/edwardkim/rhwp/pull/9616) · [#9780](https://github.com/edwardkim/rhwp/pull/9780) · [#9863](https://github.com/edwardkim/rhwp/pull/9863)
+
+### PDF와 개발자 안내
+
+- 편집용 PDF 가져오기에서 짧은 경로와 상자 안의 글자, 원본 쪽 오류 보고를 보정했습니다. 시작점만 있는 경로 때문에 문서 전체의 가져오기가 중단되던 문제를 해결했습니다. [#9526](https://github.com/edwardkim/rhwp/pull/9526) · [#9761](https://github.com/edwardkim/rhwp/pull/9761) · [#9829](https://github.com/edwardkim/rhwp/pull/9829)
+- PDF 내보내기에서 Windows 글꼴 조회와 부분 임베딩을 개선하고 책갈피·링크와 SVG 그림·평행 실선의 보존을 보강했습니다. CLI, Rust, WASM 및 Studio 연동 예제와 자원 한도는 [PDF 개발자 시작 안내](mydocs/manual/pdf_developer_onboarding.md)에 있습니다. [#9316](https://github.com/edwardkim/rhwp/pull/9316) · [#9737](https://github.com/edwardkim/rhwp/pull/9737) · [#9779](https://github.com/edwardkim/rhwp/pull/9779) · [#9787](https://github.com/edwardkim/rhwp/pull/9787) · [#9802](https://github.com/edwardkim/rhwp/pull/9802)
+
+### 배포와 검증
+
+- 제품 및 브라우저 확장 후보는 0.9.2입니다. crates.io는 본체·차트·문서 암호 처리 크레이트 3개의 새 버전을 준비하고 기존 공개 버전 11개를 재사용합니다. 최소 Rust 버전은 1.93.1입니다.
+- Rust·Native Skia·프런트엔드 회귀는 최종 `devel`에서 실행합니다. 승격 PR과 태그 CI는 동일 트리의 성공 증거를 재사용하고, 실제 배포 CLI는 패키지에서 꺼내 검사합니다. [#9941](https://github.com/edwardkim/rhwp/pull/9941)
+- 검토에 사용한 기준 빌드를 검증해 재사용하고, WASM 전쪽 캡처에서 시간 초과가 발생한 작업자만 재시도합니다. [#9916](https://github.com/edwardkim/rhwp/pull/9916) · [#9925](https://github.com/edwardkim/rhwp/pull/9925)
+
+### 기여자
+
+v0.9.1부터 준비 기준 `530bd909b27a5b50b1d3bd8b58697ae9d9d3d18c`까지 1,940개 커밋의 Git 저자·공동 저자와 원 PR을 대조했습니다. 기여자 22명과 Dependabot에 감사합니다.
+
+<!-- release-contributors:v0.9.2:start -->
+- @ArcSolver
+- @cozykbin
+- @donggyun112
+- @edwardkim
+- @emptinessform
+- @greenoceanplanet
+- @hyunmyungJaneLee
+- @jangster77
+- @JinHo-von-Choi
+- @johndoekim
+- @marsimon
+- @pblsketch
+- @planet6897
+- @postmelee
+- @puckqook
+- @Raphael-KR
+- @Rero0124
+- @semanticist21
+- @seo-rii
+- @seunghyeon1004
+- @sjpark-glitch
+- @turbobit
+<!-- release-contributors:v0.9.2:end -->
+
+[기여자 원장](mydocs/tech/investigations/release-v0.9.2/contributor-ledger.json)
+
+## [0.9.1] — 배포 준비
+
+표·문단·글꼴의 조판과 저장 후 재열기, 붙여넣기·작은 화면의 조작을 보강합니다. Native 호스트 기반과 배포·검증 환경의 누적 변경도 포함합니다. 아래 항목은 릴리즈 후보이며 실제 게시 상태는 채널별로 확인합니다.
+
+### 조판·편집·저장
+
+- 중첩 표의 첫 줄·이어받기·마지막 조각, 셀 안 그림·도형과 표 뒤 본문의 점유·이월을 보정했습니다 ([#8984](https://github.com/edwardkim/rhwp/pull/8984), [#9066](https://github.com/edwardkim/rhwp/pull/9066), [#9069](https://github.com/edwardkim/rhwp/pull/9069), [#9106](https://github.com/edwardkim/rhwp/pull/9106)).
+- 저장 줄·빈 문단·머리말/꼬리말·바탕쪽의 배치와 수식·기호·실제 글꼴 프로그램 선택을 보강했습니다. 기존 문서의 모든 조판 차이를 해결했다는 의미는 아닙니다 ([#9074](https://github.com/edwardkim/rhwp/pull/9074), [#9083](https://github.com/edwardkim/rhwp/pull/9083), [#9096](https://github.com/edwardkim/rhwp/pull/9096), [#9106](https://github.com/edwardkim/rhwp/pull/9106)).
+- HTML 표 붙여넣기의 테두리·수직 정렬과 반복 저장, 번호·글머리표의 글자모양 보존을 개선했습니다 ([#9017](https://github.com/edwardkim/rhwp/pull/9017), [#9140](https://github.com/edwardkim/rhwp/pull/9140)).
+- 제품정보와 공통 대화창의 작은 화면·확대 표시를 보정했습니다 ([#9092](https://github.com/edwardkim/rhwp/pull/9092), [#9136](https://github.com/edwardkim/rhwp/pull/9136)).
+
+- 문서·글꼴·쪽 나눔 상태가 유효하면 Canvas2D 편집한 쪽의 호스트 글꼴 요청만 다시 수집해 입력 비용을 줄였습니다. 다른 변경에서는 전체 요청 수집을 유지합니다 ([#9168](https://github.com/edwardkim/rhwp/pull/9168)).
+
+- HWP 다운로드 자동 열기의 첫 페이지가 실제로 그려진 뒤 완료를 표시하며 글꼴 준비 경합을 처리합니다 ([#9170](https://github.com/edwardkim/rhwp/pull/9170)).
+
+- HWP3 저장 그림의 쪽 소속과 Native 글꼴 프로그램 복구·원본 TTF/TTC 우선순위를 보강했습니다 ([#9157](https://github.com/edwardkim/rhwp/pull/9157)). 릴리즈 준비에서 Native/fresh WASM 18종 전쪽 보호 검증을 완료했습니다.
+- Chrome worker 종료로 설정 응답을 받지 못하면 배지·미리보기를 임의로 켜지 않고 채널 오류를 처리합니다.
+
+- 문서 열기가 처리 중일 때 시작 화면의 빈 문서·자동 복구가 요청을 덮지 않도록, 완료·실패·교체의 공통 수명을 추적합니다. SDK의 준비 직후 파일 열기와 기존 첫 화면 완료·취소 동작을 함께 검증했습니다.
+
+### PDF·CLI·Native와 배포 환경
+
+- PDF ToUnicode 범위 항목의 토큰·주석 처리를 보정했습니다. PDF 가져오기·암호·선택 쪽·자원 한도·Worker 사용법은 기존 PDF 개발자 안내를 따릅니다 ([#8922](https://github.com/edwardkim/rhwp/pull/8922)).
+- CLI의 그림·도형 편집과 Native 글꼴 진단을 보강했습니다 ([#9052](https://github.com/edwardkim/rhwp/pull/9052), [#9147](https://github.com/edwardkim/rhwp/pull/9147)).
+- Qt/Flutter Native 호스트의 preview·타일·다중 페이지 표시·캐시·수명 관리를 확장했습니다. 참조앱·실험 기반의 지원 범위와 플랫폼별 검증 한계는 각 Native 안내를 따르며, 모든 플랫폼의 완성된 GPU 편집기를 약속하지 않습니다 ([#8809](https://github.com/edwardkim/rhwp/pull/8809), [#9132](https://github.com/edwardkim/rhwp/pull/9132)).
+- 보안 진단의 본문 출력과 qcms 테스트 포인터를 정리했습니다. 보안 탐지 규칙은 유지합니다 ([#8884](https://github.com/edwardkim/rhwp/pull/8884)).
+- Ubuntu 24.04 기준과 26.04 호환 검증, Fuzz 빌드/실행 분리·codegen 분할을 반영했습니다. 기존 runner 종료의 원인을 OOM으로 확정한 변경은 아닙니다 ([#9155](https://github.com/edwardkim/rhwp/pull/9155)).
+- deprecated Atomic 호출 13곳을 MSRV 1.93.1 호환 구현으로 교체했습니다. 자원 상한·ID 고갈·메모리 순서 계약은 유지합니다.
+
+### 패키지와 호환성
+
+제품·npm·VS Code·브라우저 확장 후보는 0.9.1입니다. crates.io는 변경·의존성 갱신이 필요한 8개를 새 버전으로 준비하고, 동일한 기존 6개를 재사용합니다. 게시된 버전을 덮어쓰지 않으며 Rust의 최소 버전은 1.93.1입니다. 실제 배포·독립 소비 검증은 게시 단계에서 확인합니다.
+
+### 기여자
+
+v0.9.0 이후 기능 기준 `197ce19e99438c2cba452c654ae1af504dab85ec`까지 **1,238개 커밋**의 Git 저자·공동 저자·원 PR·통합 출처를 감사했습니다. 사람 **19명**과 Dependabot에 감사합니다. 로컬 deprecated 보정과 릴리즈 메타데이터는 이 명단에 이미 있는 메인테이너의 후속 변경입니다.
+
+<!-- release-contributors:v0.9.1:start -->
+- @Bongseop-Kim
+- @chrisryugj
+- @donggyun112
+- @edwardkim
+- @gitprogam
+- @hyunmyungJaneLee
+- @jangster77
+- @jeong-sik
+- @JinHeeWond
+- @JinHo-von-Choi
+- @johndoekim
+- @pblsketch
+- @planet6897
+- @postmelee
+- @puckqook
+- @sacru2red
+- @semanticist21
+- @seo-rii
+- @signspark
+<!-- release-contributors:v0.9.1:end -->
+
+Bot: @dependabot[bot]. 기여 근거와 identity 판정은 [공개 원장](mydocs/tech/investigations/release-v0.9.1/contributor-ledger.json)에 보존합니다.
+
+
+## [0.9.0]
+
+PDF를 편집 가능한 문서로 가져오는 기본 경로와 Rust·CLI 소비 계약을 갖추고, 표·글상자·수식·저장 및 편집의 누적 보정을 반영합니다. 채널별 게시 시각과 배포 파일은 [GitHub Release](https://github.com/edwardkim/rhwp/releases/tag/v0.9.0)에서 확인할 수 있습니다.
+
+### PDF와 개발자 온보딩
+
+- PDF → Document IR → HWP/HWPX를 CLI·Rust·WASM·Studio에서 제공합니다. 선택 쪽과 `fidelity`/`editable` 배치 모드, 표 추론 진단을 지원합니다 ([#7913](https://github.com/edwardkim/rhwp/pull/7913), [#8120](https://github.com/edwardkim/rhwp/pull/8120)).
+- JBIG2·JPEG 2000·ICC 색 변환·예산 있는 xref 복구를 기본 포함하고, 요청 한도와 Linux CLI 격리·브라우저 Worker 종료/복구를 연결했습니다 ([#8181](https://github.com/edwardkim/rhwp/pull/8181), [#8190](https://github.com/edwardkim/rhwp/pull/8190), [#8360](https://github.com/edwardkim/rhwp/pull/8360)).
+- 패턴 이미지·문자 외곽선, 지원되는 곡선 clipping·회전 문자·mask 처리를 보강하고 Standard Security R2–R6 열기 암호 인증과 원본 쪽/전체 쪽·완료율을 제공합니다 ([#8410](https://github.com/edwardkim/rhwp/pull/8410), [#8420](https://github.com/edwardkim/rhwp/pull/8420)).
+- 가져오기 선택 대기의 모래시계와 복잡한 JSON 기본 화면을 정리했습니다 ([#8401](https://github.com/edwardkim/rhwp/pull/8401), [#8412](https://github.com/edwardkim/rhwp/pull/8412)).
+- **[PDF 개발자 시작 안내](mydocs/manual/pdf_developer_onboarding.md)**에 빌드·첫 변환·암호·Rust/WASM·Worker 배치·쪽별 진행률·오류 대응을 모았습니다.
+
+### 편집·조판·저장
+
+- 중첩 표·RowBreak 이어받기·셀 여백·저장 줄·TAC 개체의 흐름과 머리말/꼬리말 상속, 수식·글꼴 대체를 보정했습니다. 다수 기여자의 원 커밋과 별도 검증 근거를 보존해 통합했습니다.
+- 표 칸 그림 삽입·다른 쪽으로 이동·Undo/Redo, 연속 형광펜, 중첩 셀 문단 서식, 논리 편집·다단 재조판 API를 보강했습니다 ([#8725](https://github.com/edwardkim/rhwp/pull/8725), [#8379](https://github.com/edwardkim/rhwp/pull/8379), [#8340](https://github.com/edwardkim/rhwp/pull/8340), [#8187](https://github.com/edwardkim/rhwp/pull/8187)).
+- 글상자 세로 정렬·캡션·정의 슬롯·BinData 참조·그림/단색 배경과 저장 재열기 보존을 개선했습니다 ([#8309](https://github.com/edwardkim/rhwp/pull/8309), [#8711](https://github.com/edwardkim/rhwp/pull/8711), [#8738](https://github.com/edwardkim/rhwp/pull/8738)).
+- HWP/HWPX 저장 후 재열기에서 컨테이너 안 글줄·표 앞뒤 본문·머리말/꼬리말 정의 슬롯을 보존하도록 보강했습니다 ([#8741](https://github.com/edwardkim/rhwp/pull/8741)).
+- 큰 표 조회·수식/JPEG 그리기 비용을 줄이고, 웹 폰트의 지연/무응답 처리를 보강했습니다. 입력과 환경에 따라 성능 효과가 다릅니다.
+
+- 준비 중 병합된 셀 도형 이동·수식 글꼴/원본 프레임·연속 표 보존을 포함합니다 ([#8754](https://github.com/edwardkim/rhwp/pull/8754)).
+- 메모 읽기·삽입·수정·삭제 API와 HWP/HWPX 왕복, 작성자·생성일 보존, Studio의 기준 글자 삭제 Undo/Redo를 추가했습니다. 새 메모 UI는 별도 작업입니다 ([#8269](https://github.com/edwardkim/rhwp/pull/8269)).
+
+### CLI·배포·Native 호스트
+
+- Sixel·Kitty graphics 출력과 글꼴 지정 안내를 추가했습니다 ([#7829](https://github.com/edwardkim/rhwp/pull/7829), [#8154](https://github.com/edwardkim/rhwp/pull/8154)). 공식 CLI는 `native-skia`와 실제 PNG 실행 검사로 패키징합니다. v0.8.7 공식 archive의 Native Skia 누락을 보정하는 배포 계약입니다 ([#7818](https://github.com/edwardkim/rhwp/pull/7818)).
+- **0.9.0부터 crates.io 배포를 시작합니다.** Rust 개발자는 `rhwp = "0.9.0"`으로 의존성을 추가하고, CLI 사용자는 `cargo install rhwp --version 0.9.0 --locked --bin rhwp`로 설치하는 경로를 제공합니다. Rust 1.93.1과 본체·내부 의존성 14개 패키지를 대상으로 하며, 초회 게시·공개 registry 소비 검증을 이번 릴리즈의 완료 조건에 포함합니다. 채널별 설치 가능 여부는 해당 registry의 0.9.0 게시 상태를 따릅니다.
+- Native snapshot·타일·캐시·Qt/Flutter host 통합 기반을 추가했습니다. macOS Metal은 기본 비활성 실험 기반으로만 수용했고 Apple SDK 실검증이 남아 있습니다. 모든 플랫폼의 완성된 GPU 편집기를 배포한다는 뜻은 아닙니다 ([#8739](https://github.com/edwardkim/rhwp/pull/8739)).
+- 시험지 ingest의 이미지 삽입과 에이전트·MCP 사용 안내를 보강했습니다 ([#8499](https://github.com/edwardkim/rhwp/pull/8499)).
+- 암호 문서 인증과 진단 흐름을 분리하고 Debug 출력을 비식별화했습니다. CodeQL 탐지를 끄지 않았으며 보호 브랜치 전체 분석은 별도 후속 조건입니다 ([#8750](https://github.com/edwardkim/rhwp/pull/8750)).
+
+### 호환성과 알려진 경계
+
+PDF는 원저작 문서 구조를 완벽히 복원하지 않으며 스캔 글자를 OCR하지 않습니다. 지원 밖의 clip·mask·문자 paint·암호화 조합은 명시적으로 거부합니다. JSON 한도는 선택한 프로필보다 올릴 수 없고, 전체 parser 할당/RSS 상한은 입증되지 않았습니다. 동기 API의 취소·격리는 호스트가 구성해야 합니다. PDF 가져오기 결과는 입력 암호를 자동 승계하지 않습니다.
+
+정밀 문자 획의 RHWP 확장과 반투명 PNG를 다른 편집기가 동일하게 인쇄한다고 보장하지 않습니다. 실제 글꼴을 공급하고 대상 앱 출력을 확인하세요. JS/WASM·Worker·호스팅 Studio는 같은 릴리즈로 고정해야 합니다. VS Code 기본 파일 연결은 HWP/HWPX입니다.
+
+### 기여자
+
+v0.8.7 이후 릴리즈 마감 기준 `41e08ae19e360a32179d851ca2534c1195a8dced`의 4,896개 커밋에서 저자·공동 저자·원 PR·cherry-pick 출처를 대조했습니다. 사람 33명, bot 1개(Dependabot)를 분리했으며 사람 identity와 번호 판정의 미해결은 0건입니다. 조회 불가한 cherry-pick 원본 9개는 통합된 커밋 저자로 보완하고 원장에 한계를 남겼습니다. 이 기준 이후의 릴리즈 기록 변경에는 새 기여자가 없는지도 확인합니다.
+
+[기여자 감사 원장](mydocs/tech/investigations/release-v0.9.0/contributor-ledger.json) · [별칭·판정 근거](mydocs/tech/investigations/release-v0.9.0/contributor-overrides.json)
+
+<!-- release-contributors:v0.9.0:start -->
+- @9ood2s
+- @ashcastle
+- @bellkjtt
+- @chrisryugj
+- @davindev
+- @donggyun112
+- @edwardkim
+- @emptinessform
+- @greenoceanplanet
+- @h1-andro2d
+- @hccgahy1-hub
+- @hexisteme
+- @hyunmyungJaneLee
+- @jangster77
+- @jeong-sik
+- @johndoekim
+- @Kang-T
+- @ldj-diquest
+- @lidge-jun
+- @mytrashcan
+- @oksure
+- @pblsketch
+- @Phantomn
+- @physwkim
+- @planet6897
+- @postmelee
+- @sacru2red
+- @scari
+- @semanticist21
+- @seo-rii
+- @Steveyang8282
+- @studyreadbook4ever
+- @wook8170
+<!-- release-contributors:v0.9.0:end -->
+
+---
+
 ## [0.8.7] — 2026-10-06
 
 > v0.8.6 이후 기능 기준선 `17a69fa4e`까지 2,395커밋과 230개 PR provenance를 확인한 누적 PATCH

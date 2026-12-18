@@ -1,7 +1,7 @@
 import { ModalDialog } from './dialog';
 import { appendSvgMarkup } from './dom-utils';
 import type { WasmBridge } from '@/core/wasm-bridge';
-import type { CellProperties, TableProperties } from '@/core/types';
+import type { CellPathEntry, CellProperties, TableProperties } from '@/core/types';
 import type { EventBus } from '@/core/event-bus';
 import type { CommandServices } from '@/command/types';
 
@@ -42,7 +42,7 @@ interface TabDef {
 export class TableCellPropsDialog extends ModalDialog {
   private wasm: WasmBridge;
   private eventBus: EventBus;
-  private tableCtx: { sec: number; ppi: number; ci: number };
+  private tableCtx: { sec: number; ppi: number; ci: number; cellPath?: CellPathEntry[] };
   private cellIdx: number;
   /** 'table' = 표 선택 (6탭), 'cell' = 셀 선택 (4탭: 테두리·배경 제외) */
   private mode: 'table' | 'cell';
@@ -134,7 +134,7 @@ export class TableCellPropsDialog extends ModalDialog {
   constructor(
     wasm: WasmBridge,
     eventBus: EventBus,
-    tableCtx: { sec: number; ppi: number; ci: number },
+    tableCtx: { sec: number; ppi: number; ci: number; cellPath?: CellPathEntry[] },
     cellIdx: number,
     mode: 'table' | 'cell' = 'cell',
     services?: CommandServices,
@@ -143,7 +143,10 @@ export class TableCellPropsDialog extends ModalDialog {
     this.wasm = wasm;
     this.eventBus = eventBus;
     this.tableCtx = tableCtx;
-    this.cellIdx = cellIdx;
+    const isNested = (tableCtx.cellPath?.length ?? 0) > 1;
+    this.cellIdx = isNested
+      ? (mode === 'cell' ? tableCtx.cellPath![tableCtx.cellPath!.length - 1].cellIndex : 0)
+      : cellIdx;
     this.mode = mode;
     this.services = services;
   }
@@ -152,9 +155,14 @@ export class TableCellPropsDialog extends ModalDialog {
     super.show();
     this.dialog.classList.add('tcp-dialog');
     // 속성 조회
-    const { sec, ppi, ci } = this.tableCtx;
-    this.cellProps = this.wasm.getCellProperties(sec, ppi, ci, this.cellIdx);
-    this.tableProps = this.wasm.getTableProperties(sec, ppi, ci);
+    const { sec, ppi, ci, cellPath } = this.tableCtx;
+    const isNested = (cellPath?.length ?? 0) > 1;
+    this.cellProps = isNested
+      ? this.wasm.getCellPropertiesByPath(sec, ppi, JSON.stringify(cellPath), this.cellIdx)
+      : this.wasm.getCellProperties(sec, ppi, ci, this.cellIdx);
+    this.tableProps = isNested
+      ? this.wasm.getTablePropertiesByPath(sec, ppi, cellPath!)
+      : this.wasm.getTableProperties(sec, ppi, ci);
     this.populateFields();
   }
 
@@ -1165,8 +1173,9 @@ export class TableCellPropsDialog extends ModalDialog {
     const patTypeRow = this.row();
     patTypeRow.appendChild(this.label(i18nText('dialog.tableCellProps.label.label.x0829e0')));
     this.bgPatternTypeSelect = this.selectOptions([
-      ['0', i18nText('dialog.tableCellProps.selectOptions.label.x696251')], ['1', i18nText('dialog.tableCellProps.selectOptions.label.xd965c1')], ['2', i18nText('dialog.tableCellProps.selectOptions.label.x7842b4')], ['3', i18nText('dialog.tableCellProps.selectOptions.label.xf14cb1')],
-      ['4', i18nText('dialog.tableCellProps.selectOptions.label.xcf200e')], ['5', i18nText('dialog.tableCellProps.buildBackgroundTab.label')], ['6', i18nText('dialog.tableCellProps.buildBackgroundTab.label.x432dc9')],
+      // HWP 무늬 종류: -1=없음, 0~5 = ─ │ ＼ ／ ＋ × (#8978)
+      ['-1', i18nText('dialog.tableCellProps.selectOptions.label.x696251')], ['0', i18nText('dialog.tableCellProps.selectOptions.label.xd965c1')], ['1', i18nText('dialog.tableCellProps.selectOptions.label.x7842b4')], ['2', i18nText('dialog.tableCellProps.selectOptions.label.xf14cb1')],
+      ['3', i18nText('dialog.tableCellProps.selectOptions.label.xcf200e')], ['4', i18nText('dialog.tableCellProps.buildBackgroundTab.label')], ['5', i18nText('dialog.tableCellProps.buildBackgroundTab.label.x432dc9')],
     ]);
     this.bgPatternTypeSelect.addEventListener('change', () => {
       this.bgColorRadio.checked = true;
@@ -1221,11 +1230,12 @@ export class TableCellPropsDialog extends ModalDialog {
   /** 배경 대상(셀/표) 전환 시 해당 속성으로 배경 상태 갱신 */
   private populateBgFromTarget(): void {
     const props = this.bgTarget === 'table' ? this.tableProps : this.cellProps;
+    this.bgPatternTypeSelect.value = '-1';
     if (props.fillType === 'solid' && props.fillColor) {
       this.bgColorRadio.checked = true;
       this.bgColorPicker.value = props.fillColor;
       this.bgPatternColorPicker.value = props.patternColor ?? '#000000';
-      this.bgPatternTypeSelect.value = props.patternType != null ? String(props.patternType) : '0';
+      this.bgPatternTypeSelect.value = props.patternType != null ? String(props.patternType) : '-1';
     } else {
       this.bgNoneRadio.checked = true;
     }
@@ -1240,19 +1250,19 @@ export class TableCellPropsDialog extends ModalDialog {
     }
     const faceColor = this.bgColorPicker.value;
     const patType = parseInt(this.bgPatternTypeSelect.value, 10);
-    if (patType === 0) {
+    if (patType < 0) {
       this.bgPreviewBox.style.background = faceColor;
       return;
     }
     const patColor = this.bgPatternColorPicker.value;
     // CSS repeating-linear-gradient 패턴
     const patternMap: Record<number, string> = {
-      1: `repeating-linear-gradient(0deg,${patColor} 0px,${patColor} 1px,transparent 1px,transparent 4px)`,  // 가로줄
-      2: `repeating-linear-gradient(90deg,${patColor} 0px,${patColor} 1px,transparent 1px,transparent 4px)`, // 세로줄
-      3: `repeating-linear-gradient(135deg,${patColor} 0px,${patColor} 1px,transparent 1px,transparent 5px)`,// 역슬래시
-      4: `repeating-linear-gradient(45deg,${patColor} 0px,${patColor} 1px,transparent 1px,transparent 5px)`, // 슬래시
-      5: `repeating-linear-gradient(0deg,${patColor} 0px,${patColor} 1px,transparent 1px,transparent 4px),repeating-linear-gradient(90deg,${patColor} 0px,${patColor} 1px,transparent 1px,transparent 4px)`, // 십자
-      6: `repeating-linear-gradient(45deg,${patColor} 0px,${patColor} 1px,transparent 1px,transparent 5px),repeating-linear-gradient(135deg,${patColor} 0px,${patColor} 1px,transparent 1px,transparent 5px)`, // X자
+      0: `repeating-linear-gradient(0deg,${patColor} 0px,${patColor} 1px,transparent 1px,transparent 4px)`,  // 가로줄
+      1: `repeating-linear-gradient(90deg,${patColor} 0px,${patColor} 1px,transparent 1px,transparent 4px)`, // 세로줄
+      2: `repeating-linear-gradient(45deg,${patColor} 0px,${patColor} 1px,transparent 1px,transparent 5px)`, // 역슬래시 ＼
+      3: `repeating-linear-gradient(135deg,${patColor} 0px,${patColor} 1px,transparent 1px,transparent 5px)`,// 슬래시 ／
+      4: `repeating-linear-gradient(0deg,${patColor} 0px,${patColor} 1px,transparent 1px,transparent 4px),repeating-linear-gradient(90deg,${patColor} 0px,${patColor} 1px,transparent 1px,transparent 4px)`, // 십자
+      5: `repeating-linear-gradient(45deg,${patColor} 0px,${patColor} 1px,transparent 1px,transparent 5px),repeating-linear-gradient(135deg,${patColor} 0px,${patColor} 1px,transparent 1px,transparent 5px)`, // X자
     };
     this.bgPreviewBox.style.background = `${patternMap[patType] || ''},${faceColor}`;
   }
@@ -1275,6 +1285,8 @@ export class TableCellPropsDialog extends ModalDialog {
     this.updateCellPaddingState();
     this.setButtonGroupActive(this.cellVAlignBtns, cp.verticalAlign);
     this.setButtonGroupActive(this.cellTextDirBtns, cp.textDirection);
+    this.cellSingleLineCheck.disabled = cp.lineWrap === undefined;
+    this.cellSingleLineCheck.checked = cp.lineWrap === 1;
     this.cellHeaderCheck.checked = cp.isHeader;
     this.cellProtectCheck.checked = cp.cellProtect ?? false;
     this.cellFieldNameInput.value = cp.fieldName ?? '';
@@ -1373,6 +1385,9 @@ export class TableCellPropsDialog extends ModalDialog {
     if (activeVAlign >= 0) newCellProps.verticalAlign = activeVAlign;
     const activeTextDir = this.cellTextDirBtns.findIndex(b => b.classList.contains('active'));
     if (activeTextDir >= 0) newCellProps.textDirection = activeTextDir;
+    if (!this.cellSingleLineCheck.disabled && this.cellSingleLineCheck.checked !== (this.cellProps.lineWrap === 1)) {
+      newCellProps.lineWrap = this.cellSingleLineCheck.checked ? 1 : 0;
+    }
     newCellProps.isHeader = this.cellHeaderCheck.checked;
     newCellProps.cellProtect = this.cellProtectCheck.checked;
     newCellProps.fieldName = this.cellFieldNameInput.value;
@@ -1455,8 +1470,14 @@ export class TableCellPropsDialog extends ModalDialog {
     }
 
     const applyProps = () => {
-      this.wasm.setCellProperties(sec, ppi, ci, this.cellIdx, newCellProps as Partial<CellProperties>);
-      this.wasm.setTableProperties(sec, ppi, ci, newTableProps as Partial<TableProperties>);
+      const { cellPath } = this.tableCtx;
+      if ((cellPath?.length ?? 0) > 1) {
+        this.wasm.setCellPropertiesByPath(sec, ppi, cellPath!, this.cellIdx, newCellProps as Partial<CellProperties>);
+        this.wasm.setTablePropertiesByPath(sec, ppi, cellPath!, newTableProps as Partial<TableProperties>);
+      } else {
+        this.wasm.setCellProperties(sec, ppi, ci, this.cellIdx, newCellProps as Partial<CellProperties>);
+        this.wasm.setTableProperties(sec, ppi, ci, newTableProps as Partial<TableProperties>);
+      }
     };
     // 표/셀 속성 변경도 undo 대상이다 — 편집 라우터를 통과시켜 스냅샷으로
     // 기록한다 (#1320 계약, picture-props-dialog(#2027)와 동일 패턴).

@@ -2,7 +2,9 @@
 
 This fork starts from upstream commit
 [`1a76570e833917d15817415a53c09ad61ab3203f`](https://github.com/edwardkim/rhwp/commit/1a76570e833917d15817415a53c09ad61ab3203f),
-tagged `v0.8.7`. The upstream copyright and license notices remain intact.
+tagged `v0.8.7`. It incorporates upstream
+[`v0.9.2`](https://github.com/edwardkim/rhwp/commit/c5208776a4d6c53eb228ad240a5253f79934eb19).
+The upstream copyright and license notices remain intact.
 
 Implemented hardening:
 
@@ -15,7 +17,7 @@ Implemented hardening:
   container checks, XML validation, and record-framing checks.
 - Validate HWP checksum trailers and resolve CFB stream names through the
   compound-file reader, including case-equivalent protected stream names.
-- Upgrade ZIP to version 9 and require ctutils 0.4.4 or later.
+- Use ZIP 9 for HWPX and require ctutils 0.4.4 or later.
 - Refresh HWPX preview text from current body paragraphs, including on a
   no-edit save of stale preview text. Limit the excerpt to 1,000 Unicode
   scalar values. Preserve thumbnails and opaque resources.
@@ -23,7 +25,7 @@ Implemented hardening:
 This excerpt
 excludes tables and text boxes. HWP retains its existing cached-preview policy.
 
-The combined output, strict-input, dependency, and preview changes passed 10,649
+On the `v0.8.7` base, the combined hardening changes passed 10,649
 workspace tests on Rust 1.93.1, with 50 existing ignored tests and no failures.
 Native and WASM Clippy, formatting, workspace build, and test-policy checks passed.
 The filesystem controls apply to the CLI, not to library callers that write
@@ -35,16 +37,24 @@ on all model and renderer allocations. Untrusted inputs still require process
 isolation and caller-enforced resource limits.
 These changes do not provide secure redaction, exact layout, or crash-proof durability.
 
+The fork uses the Cargo package `rp-rhwp`. The library and CLI remain `rhwp`.
+The three support packages are `rp-rhwp-contracts`, `rp-rhwp-ooxml-chart`,
+and `rp-rhwp-password-crypto`. The PDF dependency remains `rhwp-svg2pdf`.
+For a local checkout, use this dependency:
+
+```toml
+rhwp = { package = "rp-rhwp", path = "../rhwp", default-features = false }
+```
+
+Run `python3 scripts/cargo_release.py` to test the archives without an upload.
+Do not publish until the owner confirms redistribution rights for all embedded data.
+The manual workflow requires a protected `crates-io` environment, a registry
+credential, and a `cargo-v0.9.2` tag on a commit reachable from `main`.
+It publishes the three support packages before the root package.
+It rejects an existing version if its checksum differs or the registry marks it as yanked.
+
 This fork is not yet a distribution-ready Cargo release. Embedded-data
 provenance and the final package contents still require review.
-The prepared registry names are `shin-rhwp`, `shin-rhwp-contracts`,
-`shin-rhwp-ooxml-chart`, `shin-rhwp-password-crypto`, and `shin-rhwp-svg2pdf`.
-Rust library names remain unchanged. Local archives passed Cargo verification.
-A standalone native consumer ran the strict parser, a WASM consumer check
-passed, and both PDF gradient regressions passed against the unpacked archive.
-These checks used a temporary local dependency source, not published packages.
-Real crates.io resolution still requires verification after the supporting
-packages are published. No package has been published yet.
 The upstream project information below does not describe a published build
 of this fork.
 
@@ -53,6 +63,9 @@ of this fork.
 <p align="center">
   <img src="assets/logo/logo-256.png" alt="rhwp logo" width="128" />
 </p>
+
+> **0.9.2 release preparation:** see the [release notes](mydocs/release/release_notes_v0.9.2_EN.md) for changes, credits and support limits. Check each channel for publication status.
+
 
 <h1 align="center">rhwp</h1>
 
@@ -95,11 +108,22 @@ rhwp changes that. Built with Rust and compiled to WebAssembly, it renders HWP d
   <img src="assets/screenshots/render-example-1.png" alt="rhwp rendering example — KTX route map" width="700" />
 </p>
 
+## 0.9.2: PDF developer onboarding
+
+Import PDF into editable HWP/HWPX through the CLI, Rust, WASM and Studio. Default codecs include
+JBIG2, JPEG 2000 and ICC, with password authentication, resource profiles and cancellable page progress.
+Follow the [PDF quick start](mydocs/manual/pdf_developer_onboarding_EN.md) for builds, conversion and Worker hosting.
+See [0.9.2 release notes and credits](mydocs/release/release_notes_v0.9.2_EN.md).
+**crates.io distribution started with 0.9.0** for Rust library and CLI users. Once 0.9.2 is published, add
+`rhwp = "0.9.2"` or run `cargo install rhwp --version 0.9.2 --locked --bin rhwp`.
+See the [Rust API, features and CLI guide](packaging/crates-io/README_PACKAGE.md).
+Add `--features native-skia` for PNG/PDF export, Sixel or Kitty graphics.
+
 ## Roadmap
 
 Build the skeleton solo, grow the muscle together, complete it as a public good.
 
-The project is currently **v0.8.7 — systematizing the v1.0 typesetting engine** while also
+The project is currently **v0.9.2 — systematizing the v1.0 typesetting engine** while also
 growing its v2.0 collaboration foundation with more than 40 external contributors and two
 collaborators. The single [project roadmap](ROADMAP.md) explains what each version aims to achieve,
 how overlapping work is tracked, how completion is judged, and where the detailed AI-agent roadmap
@@ -108,7 +132,7 @@ grow in downstream projects. It is maintained in Korean as the source of truth.
 
 ## Current Milestone
 
-### v0.5.0 ~ v0.8.x — Foundation (current)
+### v0.5.0 ~ v0.8.x — Foundation
 
 > Reverse-engineering complete, read/write foundation established
 
@@ -554,58 +578,11 @@ Authoritative resources useful to contributors and fork users are organized in t
 - [Investigation PR Guide](https://github.com/edwardkim/rhwp/wiki/Investigation-PR-가이드)
 - [Legal FAQ](https://github.com/edwardkim/rhwp/wiki/Legal-FAQ)
 
-## Cargo release checks
+## Acknowledgments
 
-Python 3.12 or later, Cargo, and the pinned Rust toolchain are required.
-Install the `wasm32-unknown-unknown` target before the checks.
-Run the helper from a complete checkout:
+![Contributor support: OpenAI](https://img.shields.io/badge/Contributor%20support-OpenAI-64748b?style=flat-square)
 
-```sh
-python3 scripts/cargo_release.py
-```
-
-The default command does not upload packages. It packages the four leaf
-dependencies, then the root package. Names and versions come from the manifests.
-It compares each archive with Cargo's file inventory and the required notices.
-A temporary directory source supplies unpublished dependencies.
-The helper then runs an external native consumer, checks an external WASM
-consumer, and runs both PDF gradient regression tests against the unpacked root
-archive. These checks do not establish asset ownership or Hancom output fidelity.
-
-The helper prints the location of `report.json`. The report records the source
-commit, archive hashes, and file inventories. Keep that directory for review.
-Use `--output /path/to/new-directory` to select an external output directory.
-Use `--target-dir /path/to/target/pr-review` to reuse an existing Cargo build cache.
-Do not run another Cargo job against that cache at the same time.
-Local checks remove registry credentials from every build environment.
-
-Publication requires a separate approval. The repository owner must configure
-required reviewers for the GitHub environment named `crates-io`.
-The publish workflow must use that protected environment and supply
-`CARGO_REGISTRY_TOKEN` only to its publish step. A tag alone does not approve
-publication. The helper accepts publication only during `workflow_dispatch`,
-with a clean checkout at the exact `cargo-v<root-version>` tag.
-The tagged commit must be reachable from the fetched `origin/main`.
-
-The protected workflow invokes this command after approval:
-
-```sh
-python3 scripts/cargo_release.py publish \
-  --confirm shin-rhwp@0.8.7 \
-  --commit "$(git rev-parse HEAD)"
-```
-
-Replace the name and version if the root manifest changes.
-The helper repeats local verification before any upload.
-Only the upload subprocess receives the registry credential.
-It publishes the four leaf packages first and waits at most 180 seconds for
-each exact version and archive checksum to appear in the registry.
-It then verifies the root archive and external consumers with real registry
-dependencies, without the temporary directory source, before the root upload.
-If a version already exists, recovery continues only when its checksum matches
-the verified archive and the version is not yanked. A mismatch stops the release.
-Do not replace a rejected checksum with a new expected value.
-Investigate the difference and use a new version when the package contents change.
+We thank OpenAI for supporting rhwp contributors in their development and maintenance work.
 
 ## Notice
 
