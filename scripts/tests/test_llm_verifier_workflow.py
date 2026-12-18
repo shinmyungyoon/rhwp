@@ -71,7 +71,7 @@ class LlmVerifierWorkflowTests(unittest.TestCase):
         self.assertIn("--lib", command)
         self.assertCountEqual(
             excluded_packages(command),
-            ["rhwp", "rhwp-subsecond", "rhwp-native-ffi", "batch-convert", EXCLUDED_PACKAGE],
+            ["rp-rhwp", "rhwp-subsecond", "rhwp-native-ffi", "batch-convert", EXCLUDED_PACKAGE],
         )
         self.assertNotIn("if:", body)
         self.assertNotIn("continue-on-error:", body)
@@ -127,7 +127,7 @@ class LlmVerifierWorkflowTests(unittest.TestCase):
         nextest = [command for command in commands if command[:2] == ["cargo", "nextest"]]
         self.assertCountEqual([command[2] for command in nextest], ["archive", "list", "run"])
         for command in nextest:
-            self.assertEqual(command[command.index("--package") + 1], "rhwp")
+            self.assertEqual(command[command.index("--package") + 1], "rp-rhwp")
 
 
 if __name__ == "__main__":

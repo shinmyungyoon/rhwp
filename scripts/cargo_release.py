@@ -381,13 +381,12 @@ class Release:
         upstream = self.output / "upstream"
         upstream.mkdir()
         (upstream / "lib.rs").touch()
-        deps = [dep for dep in dependency_tables(read_toml(self.repo / "Cargo.toml"))
-                if isinstance(dep, dict) and dep.get("path", "").startswith("vendor/")]
+        policy = json.loads((self.repo / "packaging/crates-io/source-policy.json").read_text())
         manifest = ('[package]\nname="archive-inputs"\nversion="0.0.0"\nedition="2021"\n'
                     '[workspace]\n[lib]\npath="lib.rs"\n[dependencies]\n')
-        for dep in deps:
-            name = dep.get("package", Path(dep["path"]).name)
-            manifest += f'{name} = "{dep["version"]}"\n'
+        for dep in policy["packages"]:
+            if dep["source"].startswith("vendor/"):
+                manifest += f'{dep["published_name"]} = "={dep["version"]}"\n'
         (upstream / "Cargo.toml").write_text(manifest, encoding="utf-8")
         self.cargo("generate-lockfile", cwd=upstream)
         configuration = self.cargo(
