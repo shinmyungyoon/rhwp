@@ -139,27 +139,58 @@ pub fn parse_color_str(s: &str) -> u32 {
     0x00000000 // 검정
 }
 
+thread_local! {
+    /// 지금 읽는 패키지가 채우기·선 `alpha`를 0.0~1.0 비율로 쓴 예전 rhwp 저장본인가.
+    static HWPX_RATIO_ALPHA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `parse_hwpx`가 header·구역을 읽는 동안 예전 rhwp 비율 `alpha` 해석을 세운다.
+pub(crate) struct RatioAlphaGuard(bool);
+
+impl RatioAlphaGuard {
+    pub(crate) fn set(active: bool) -> Self {
+        Self(HWPX_RATIO_ALPHA.with(|c| c.replace(active)))
+    }
+}
+
+impl Drop for RatioAlphaGuard {
+    fn drop(&mut self) {
+        HWPX_RATIO_ALPHA.with(|c| c.set(self.0));
+    }
+}
+
+/// 구버전 rhwp는 완전 투명한 채움을 정수 `1`로 썼다. 한컴에서 같은 값은 1/255이므로
+/// 구버전 표지 또는 사용자의 명시적 복원 요청이 있는 패키지에만 적용한다.
+pub fn parse_fill_alpha_byte(raw: &str) -> Option<u8> {
+    if raw.trim() == "1" && HWPX_RATIO_ALPHA.with(|c| c.get()) {
+        return Some(255);
+    }
+    parse_alpha_byte(raw)
+}
+
+/// 한컴의 0~255 정수와 이전 저장기가 쓴 소수점 있는 비율을 읽는다.
+pub fn parse_alpha_byte(raw: &str) -> Option<u8> {
+    let raw = raw.trim();
+    let value = raw.parse::<f64>().ok().filter(|v| v.is_finite())?;
+    Some(if raw.contains('.') {
+        (value.clamp(0.0, 1.0) * 255.0).round() as u8
+    } else {
+        value.clamp(0.0, 255.0).round() as u8
+    })
+}
+
 /// 속성 값을 bool로 파싱 ("true", "1" → true)
 pub fn parse_bool(attr: &quick_xml::events::attributes::Attribute) -> bool {
     let s = attr_str(attr);
     s == "true" || s == "1"
 }
 
-/// OWPML `winBrush/@hatchStyle`을 HWP 무늬 번호로 변환한다.
+/// OWPML `winBrush/@hatchStyle`을 HWP 무늬 번호(0~5)로 변환한다.
 ///
-/// HWP 쪽 `pattern_type`은 `-1`이 무늬없음이고, 1~6이 OWPML 스키마의
-/// 6개 hatchStyle 값에 대응한다. HWPX에서 hatchStyle이 생략되면 무늬없음으로
-/// 저장해야 하므로 호출자는 기본값으로 `-1`을 사용한다.
+/// 대응은 한컴이 같은 HWP를 HWPX로 저장한 결과를 따른다([`HatchStyle`]).
+/// HWPX에서 hatchStyle이 생략되면 무늬없음이므로 호출자는 기본값으로 `-1`을 사용한다.
 pub fn parse_hatch_style(value: &str) -> Option<i32> {
-    match value {
-        "HORIZONTAL" => Some(1),
-        "VERTICAL" => Some(2),
-        "BACK_SLASH" => Some(3),
-        "SLASH" => Some(4),
-        "CROSS" => Some(5),
-        "CROSS_DIAGONAL" => Some(6),
-        _ => None,
-    }
+    crate::model::style::HatchStyle::from_owpml_name(value).map(|hatch| hatch.pattern_type())
 }
 
 /// OWPML gradient type 값을 HWP5 gradient kind 값으로 변환한다.
@@ -227,12 +258,13 @@ mod tests {
 
     #[test]
     fn test_parse_hatch_style() {
-        assert_eq!(parse_hatch_style("HORIZONTAL"), Some(1));
-        assert_eq!(parse_hatch_style("VERTICAL"), Some(2));
+        // 한컴 2024가 무늬 0~5인 HWP를 HWPX로 저장한 값 (#8978)
+        assert_eq!(parse_hatch_style("HORIZONTAL"), Some(0));
+        assert_eq!(parse_hatch_style("VERTICAL"), Some(1));
+        assert_eq!(parse_hatch_style("SLASH"), Some(2));
         assert_eq!(parse_hatch_style("BACK_SLASH"), Some(3));
-        assert_eq!(parse_hatch_style("SLASH"), Some(4));
-        assert_eq!(parse_hatch_style("CROSS"), Some(5));
-        assert_eq!(parse_hatch_style("CROSS_DIAGONAL"), Some(6));
+        assert_eq!(parse_hatch_style("CROSS"), Some(4));
+        assert_eq!(parse_hatch_style("CROSS_DIAGONAL"), Some(5));
         assert_eq!(parse_hatch_style(""), None);
     }
 }

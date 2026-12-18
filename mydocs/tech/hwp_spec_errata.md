@@ -2,12 +2,12 @@
 kind: canonical
 status: active
 canonical: mydocs/tech/hwp_spec_errata.md
-last_verified: 2026-07-16
+last_verified: 2026-11-12
 ---
 
 # HWP 5.0 스펙 문서 정오표
 
-프로젝트가 보존한 [한글 문서 파일 형식 5.0 개정 1.3](한글문서파일형식_5.0_revision1.3.md)와 실제 바이너리 구현 간 불일치 사항을 기록한다.
+프로젝트가 보존한 [한글 문서 파일 형식 5.0 개정 1.3](%ED%95%9C%EA%B8%80%EB%AC%B8%EC%84%9C%ED%8C%8C%EC%9D%BC%ED%98%95%EC%8B%9D_5.0_revision1.3.md)와 실제 바이너리 구현 간 불일치 사항을 기록한다.
 각 항목은 역공학 검증을 통해 확인된 것이며, 본 프로젝트의 파서/렌더러는 실제 바이너리 기준으로 구현한다.
 
 > **새 기능 구현 전 반드시 본 문서를 확인할 것.** 스펙을 그대로 따르면 파일 손상이 발생할 수 있다.
@@ -184,6 +184,7 @@ HasMargin) 모두에서 무시**하며, 재저장 시 원값 그대로 보존 �
 | 변환 공식 | `실제값 = 비례값 / 합계(32768) × body_width` |
 | 검증 데이터 | KTX.hwp: w0=13722, g0=590, w1=18456, g1=0 → 합계=32768. col0_width=13722/32768×79652=33363 HU=117.7mm (HWP 대화상자와 일치) |
 | 바이트 순서 | 스펙: `[attr][spacing][widths...]`, 실제(hwplib): same_width=false → `[attr][attr2][w0+g0][w1+g1]...` |
+| 1단 (#8406) | bit 12(너비 동일)가 꺼져 있으면 1단이어도 너비·간격 쌍 배치 `[attr][attr2][w0][g0]` 다. 한/글 2010 저장본 `samples/issue5057/21484591-gimcheon-sewage-ordinance.hwp` 3구역의 1단 레코드가 bit 12 off·쌍(w=32768, g=0)이고, bit 12 를 끈 채 너비 동일 배치 `[attr][spacing][attr2]` 로 저장한 1단은 한/글이 쌍으로 읽어 단 너비 0 으로 글자마다 줄을 바꾼다(PDF 편집 가져오기 1쪽 저장본이 한/글 2024 Print 5쪽). 한컴의 1단 쌍은 bit 12에 따라 읽고 쓴다. 이전 rhwp가 저장한 bit 12 off·12바이트 1단 본문은 기존 간격·구분선 배치로 읽고, 너비 쌍이 없으면 bit 12를 켜 기존 간격을 같은 너비 배치로 저장한다. 기본 단 정의(0단)는 간격·구분선 배치를 유지한다. |
 | HWPML 3.0 차이 | HWPX에서는 Width, Gap이 HWPUNIT 절대값 |
 | 수정 파일 | `src/parser/body_text.rs`, `src/model/page.rs`, `src/renderer/page_layout.rs`, `src/serializer/control.rs` |
 | 참조 문서 | `troubleshootings/column_def_proportional_widths.md` |
@@ -555,25 +556,25 @@ InFrontOfText(글앞으로, text_wrap=3) / BehindText(글뒤로, text_wrap=2) �
 
 ---
 
-## 30. TabDef.position (표 7) — 데이터 좌표일 뿐, 한컴 조판 알고리즘은 비공개
+## 30. TabDef.position — 명시적 정지와 자동 우측 탭을 구분한다
 
-**스펙은 "데이터 포맷" 만 정의 — 한컴은 그 값을 시멘틱적으로 재해석한다.**
+**2026-10-26 정정:** 기존 KTX 사례의 셀 우단 보정을 모든 RIGHT+leader에
+일반화한 설명은 편람의 독립 Print 반례로 기각했다. 공식 사양 자체의 오류가 아니라
+프로젝트 설명본의 과도한 일반화이며 원문 사양은 수정하지 않는다.
 
 | 항목 | 내용 |
-|------|------|
-| 스펙 위치 | 표 7 (TabDef), HWP5 스펙 §4.2.7 |
-| 스펙 기술 | TabDef.tabs[].position (UINT32, HWPUNIT) — 탭 정지 위치 |
-| 실제 동작 | 한컴은 `position` 을 절대 좌표로 신뢰하지 않고, **리더 도트 (`fill_type ≠ 0`) + RIGHT 탭 (`tab_type=1`)** 인 경우 "이 줄 우측 끝까지 채움" 으로 시멘틱 재해석. 셀 안 paragraph 에서는 cell padding_right 영역 침범 금지. 들여쓰기 문단도 페이지번호 right edge 가 동일 위치에 정렬. |
-| 잘못된 구현 | TabDef.position 그대로 사용 시: ① 셀 padding_right 영역 침범, ② 들여쓰기 문단 (소제목) 페이지번호가 좌측으로 어긋남, ③ 한 자리/두 자리 페이지번호 무관 leader 끝이 같은 x 라 페이지번호와 leader 겹침. |
-| 위반 시 결과 | KTX.hwp 목차에서 장제목·소제목 페이지번호 정렬 어긋남, leader 가 페이지번호 안으로 침범, 페이지번호가 셀 padding 영역까지 침범. |
-| 검증 데이터 | KTX.hwp 목차 (셀[10] 안 paragraph, ps_id=109 장제목 / ps_id=111 소제목, tab_def_id=5 RIGHT + fill=점선) |
-| 해결 방향 | 리더 (`fill_type ≠ 0`) RIGHT 탭은 `effective_pos = effective_margin_left + available_width` (cell inner 우측 끝) 로 강제. 페이지번호 폭에 따라 leader.end_x 단축. 공백 only run 은 carry-over. |
-| 수정 파일 | `src/renderer/layout/paragraph_layout.rs::resolve_last_tab_pending` + cross-run RIGHT take 분기 |
-| 참조 문서 | `troubleshootings/toc_leader_right_tab_alignment.md` — Task #279, PR #282 |
-| 기여자 | [@seanshin](https://github.com/seanshin) (Shin hyoun mouk) — 발견·구현 (`tab_type != 1` 클램핑 제외 + dasharray round cap), 메인테이너 — 6가지 추가 결함 식별 및 보강 |
-| 발견일 | 2026-04-25 |
+| --- | --- |
+| 사양 위치 | HWP5 §4.2.7 표 36·37 |
+| 공식 계약 | 탭 위치·종류·채움은 각각의 필드다. 자동 우측 탭 유무도 별도 속성이다. |
+| 독립 반례 | 편람 280쪽의 `\t285`·`\t286`은 자동 우측 탭이 꺼져 있고 명시적 정지가 셀 우단 안에 있다. 실제 한컴 Print는 그 정지에 쪽번호를 맞춘다. |
+| 잘못된 일반화 | 리더가 있다는 이유로 유효한 명시적 정지를 셀 우단으로 덮어쓰면 쪽번호가 원본보다 오른쪽으로 이동한다. |
+| 소비 계약 | 단 안의 명시적 정지는 보존한다. 더 좁은 셀 밖의 정지는 기존 가용 프레임 계약을 따른다. 자동 우측 탭·저장 전진·교차 런의 정렬 단위도 구분한다. |
+| 실제 진단 | 같은 source의 Native paint에서 원본 정지를 소비하면 편람 280쪽 미대응이 164→0픽셀이다. 제품 구현의 최종 검증과 구분한다. |
+| 원 해결 추적 | Task #279·PR #282, Task #874·PR #1021, 공통 측정 통합 `b9075217cc` |
+| 현재 계획 | [같은 런의 오른쪽 탭](../plans/issue_8153_inline_right_tab_20261026.md) |
 
-**핵심 교훈**: HWP 스펙은 **데이터 포맷 스펙이지 조판 알고리즘 스펙이 아니다**. 스펙대로 처리해도 한컴과 다른 결과가 나오면 한컴 시각 결과를 정답으로 삼아 의도를 역공학해야 한다. rhwp 는 "스펙 충실 구현체" 가 아니라 **"한컴 조판 결과를 재현하는 엔진"** 이어야 한다.
+공식 단위·속성·원본 저장값을 우선하고 같은 원본의 독립 출력으로 적용 범위를 확인한다.
+개별 문서에서 필요한 프레임 보정을 사양의 모든 탭에 적용되는 규칙으로 승격하지 않는다.
 
 ---
 
@@ -821,15 +822,269 @@ HWPX 는 같은 현상을 `strikeout shape="3D"` placeholder 로 드러내며, P
 
 ---
 
+## 35. TABLE 쪽 경계 속성 값 2 — 나누지 않음 중복 기재
+
+### 원문과 정정
+
+[공식 HWP5 개정 1.3 PDF](../../pdf/%ED%95%9C%EA%B8%80%EB%AC%B8%EC%84%9C%ED%8C%8C%EC%9D%BC%ED%98%95%EC%8B%9D_5.0_revision1.3-hancom-official.pdf)의
+PDF 44쪽 표 76은 TABLE 속성 bit 0~1의 값 0과 2를 모두 `나누지 않음`으로 기재한다.
+값 2의 설명을 **나눔**으로 정정한다. 원문 PDF는 변경하지 않고
+[프로젝트의 사양 설명본](%ED%95%9C%EA%B8%80%EB%AC%B8%EC%84%9C%ED%8C%8C%EC%9D%BC%ED%98%95%EC%8B%9D_5.0_revision1.3.md)의 표 76을 수정한다.
+
+| 원본 비트 값 | 한컴 UI 의미 | HWPX 속성 | rhwp 내부 이름 |
+| --- | --- | --- | --- |
+| 0 | 나누지 않음 | `NONE` | `None` |
+| 1 | 셀 단위로 나눔: 경계에 걸린 셀 전체를 다음 쪽으로 이동 | `TABLE` | `CellBreak` |
+| 2 | 나눔: 경계에 걸린 글줄부터 다음 쪽으로 이동 | `CELL` | `RowBreak` |
+
+내부 `RowBreak`라는 이름만으로 값 2를 행 경계 전용 정책으로 해석하지 않는다.
+한컴 공식 [표/셀 속성 도움말](https://help.hancom.com/hoffice/multi/ko_kr/hwp/table/tableattribute/table%28table%29.htm)은
+글줄 나눔·셀 전체 이동·나누지 않음을 구분한다.
+[공식 HWPML 문서](../../pdf/hwpspec-2024.pdf)의 TABLE 설명(PDF 149쪽, 인쇄 139쪽)은
+`Table`을 셀을 나누지 않는 표 나눔, `Cell`을 셀 내부 텍스트도 나누는 방식으로 명시한다.
+
+### 교차 확인한 근거
+
+- 선행 해결: Task #1094, `20e532d170f487c7720f35b2fa0d270c37bab4e7`.
+  [완료 보고서 4.2절](../report/archives/task_m100_1094_report.md#42-10페이지-표-나눔)은
+  한컴 정답 HWP의 `0x04000005`와 HWPX `TABLE`의 대응을 바이트 단위로 기록한다.
+- 참조 구현: hwplib
+  [`DivideAtPageBoundary`](https://github.com/neolord0/hwplib/blob/6746c27f17ebf5277493206284aa32044a1839c4/src/main/java/kr/dogfoot/hwplib/object/bodytext/control/table/DivideAtPageBoundary.java)는
+  `NoDivide=0`, `DivideByCell=1`, `Divide=2`를 정의한다. 같은 SHA의 `TableProperty`는
+  bit 0~1을 읽고 bit 2의 제목 반복과 구분한다. 이 라이브러리를 공식 사양으로 부르지 않는다.
+- 현재 원본 바이트 재확인: `samples/2025 행정업무운영 편람(최종).hwp`의
+  `BodyText/Section7`, 최상위 문단 405, TABLE 레코드(해제 스트림 offset 299842)의
+  시작 10바이트는 `06 00 00 00 09 00 03 00 ff 00`이다. attr `0x00000006`의
+  하위 두 비트는 2이며, 같은 문단의 HWPX 표 `id=1612231415`는 `pageBreak="CELL"`,
+  9행·3열·`cellSpacing=255`다. rhwp 모델을 거치지 않은 CFB/레코드 읽기로 확인했다.
+  HWP SHA-256은 `40d6d05eac4d55bdc4b0c62c42d93af104d5123b447581246f36fd15de7bd46f`,
+  HWPX SHA-256은 `c6dd7e847a99f219681afc5a29c80a9665c04df9cda4d820a3350d739664fdf6`이다.
+- 독립 출력: 기존 `pdf/2025 행정업무운영 편람(최종)-hwpx-kopub-2024.pdf`
+  (SHA-256 `299cb2d994bba8b63f78b681bd74580286e298f25689b4ff4f40c66c54bfa85e`)
+  240~241쪽에서 같은 표가 이어지고, ⑤ 공개 지표 다음에 ⑥ 활용 지표·⑦ 가점이 보존된다.
+  `나누지 않음`으로 설명할 수 없는 실제 출력이다. 이 사실이 특정 높이 배분식이나 인쇄 장치의
+  해상도까지 입증하는 것은 아니다.
+- 별도 HWP 원본 `samples/2010-01-06.hwp`와
+  `samples/issue2439_zero_offset_coanchored_float_exclusion.hwp`의 Section0에서도
+  TABLE 원시 bit 값 2를 확인했다. 대응 편집·저장 계약은 기존
+  `issue_7288_table_pagebreak_roundtrip`·`issue_7323_table_page_break_save` 검사가 보호한다.
+
+## 36. SHAPE_COMPONENT_CURVE (표 103) — 점 개수·좌표 배열·후행 필드
+
+- **발견일**: 2026-10-24, 이슈 #8153의 161쪽 곡선 조사.
+- **원문**: 보존한 [공식 revision 1.3 PDF](../../pdf/%ED%95%9C%EA%B8%80%EB%AC%B8%EC%84%9C%ED%8C%8C%EC%9D%BC%ED%98%95%EC%8B%9D_5.0_revision1.3-hancom-official.pdf)
+  51쪽, 표 103. SHA-256은
+  `1d1da9e6fe22563ae2c5285bbbfc6762974fb7f002278084cbc11e5266bdc782`다.
+  점 개수를 `INT16`, 좌표를 x 배열 뒤 y 배열로 기술하며 후행 4바이트를 생략한다.
+- **확인한 구조**: 5.1.1.0 저장본에서 `INT32 cnt` → `(INT32 x, INT32 y) × cnt` →
+  `BYTE × max(cnt-1, 0)` 구간 종류 → 후행 4바이트다. 음수 개수는 유효한 점 배열이 아니다.
+  후행 필드의 상세 의미는 확정하지 않으며, 확인한 원본 값은 모두 0이다.
+  [사양 설명본 표 103](%ED%95%9C%EA%B8%80%EB%AC%B8%EC%84%9C%ED%8C%8C%EC%9D%BC%ED%98%95%EC%8B%9D_5.0_revision1.3.md#표-103-곡선-개체-속성)을 함께 정정한다.
+
+### 교차 확인한 근거
+
+1. 원본 `samples/2025 행정업무운영 편람(최종).hwp`
+   (SHA-256 `40d6d05eac4d55bdc4b0c62c42d93af104d5123b447581246f36fd15de7bd46f`)의
+   해제한 `BodyText/Section4`, 0부터 센 레코드 1940·2179는 tag 83이다.
+   두 레코드 모두 점 3개·구간 종류 `[1,1]`·34바이트이며 첫 payload는 다음과 같다.
+
+   ```text
+   03000000 9206000000000000 0600000056150000 c1080000662b0000 0101 00000000
+   ```
+
+   4바이트 개수 뒤의 좌표 쌍은 `(1682,0)`, `(6,5462)`, `(2241,11110)`이다.
+   16비트 개수·분리 배열로 읽으면 이 좌표와 구간 신원을 재현할 수 없다.
+2. 대응 HWPX 원본의 SHA-256은
+   `c6dd7e847a99f219681afc5a29c80a9665c04df9cda4d820a3350d739664fdf6`이다.
+   `Contents/section4.xml`의 curve `instid=568445306`은 같은 세 좌표를 잇는
+   `hp:seg type="CURVE"` 두 개를 보존한다. 두 번째 curve도 양쪽 형식의 점이 같다.
+3. 같은 HWPX를 `engine: 2024`로 별도 HWP 저장한 5.1.1.0 진단 입력
+   (SHA-256 `e78be46ad9c15cec5a1bbed72de88ea2715e04347c43d6f963beb448bc019d58`)에서도
+   두 curve는 모두 같은 34바이트 구조다. 이 진단 입력으로 원본이나 기준 PDF를 대체하지 않는다.
+4. 독립 참조 구현 hwplib의 고정 SHA `6746c27f17ebf5277493206284aa32044a1839c4`에서
+   [reader](https://github.com/neolord0/hwplib/blob/6746c27f17ebf5277493206284aa32044a1839c4/src/main/java/kr/dogfoot/hwplib/reader/bodytext/paragraph/control/gso/ForControlCurve.java)는
+   `readSInt4` 개수와 좌표 쌍, 구간 종류, `skip(4)`를 사용한다.
+   [writer](https://github.com/neolord0/hwplib/blob/6746c27f17ebf5277493206284aa32044a1839c4/src/main/java/kr/dogfoot/hwplib/writer/bodytext/paragraph/control/gso/ForControlCurve.java)도
+   같은 필드를 쓰고 4바이트를 0으로 채운다. 이 구현을 한컴 공식 사양으로 부르지 않는다.
+
+이번 정정은 저장 구조에 관한 것이다. 구간 1을 베지어 제어점 세 개씩의 배열로 해석하거나,
+HWPX에서 구간 종류를 버리는 동작은 별도의 구현 오류다. 보간식·열린 끝·닫힌 곡선의
+동작은 이 표만으로 확정하지 않고 독립 한컴 Print와 정상 대조군으로 검증한다.
+
+<a id="picture-corners-storage"></a>
+
+## 37. SHAPE_COMPONENT_PICTURE (표 107) — 그림 꼭짓점의 저장 순서
+
+- **발견일**: 2026-10-26, 이슈 #8153의 그림 원본 좌표 조사.
+- **원문**: [공식 revision 1.3 PDF](../../pdf/%ED%95%9C%EA%B8%80%EB%AC%B8%EC%84%9C%ED%8C%8C%EC%9D%BC%ED%98%95%EC%8B%9D_5.0_revision1.3-hancom-official.pdf)
+  52쪽, 표 107. SHA-256은
+  `1d1da9e6fe22563ae2c5285bbbfc6762974fb7f002278084cbc11e5266bdc782`다.
+  원문은 `INT32 x[4]` 다음 `INT32 y[4]`로 기술한다. 원문 PDF는 변경하지 않는다.
+- **확인한 구조**: 5.1.1.0 저장본에서는 `(INT32 x, INT32 y) × 4`다.
+  왼쪽 위 → 오른쪽 위 → 오른쪽 아래 → 왼쪽 아래 순서다.
+  총 32바이트이며 앞의 테두리 속성과 뒤의 crop 오프셋은 변하지 않는다.
+  [사양 설명본 표 107](%ED%95%9C%EA%B8%80%EB%AC%B8%EC%84%9C%ED%8C%8C%EC%9D%BC%ED%98%95%EC%8B%9D_5.0_revision1.3.md#표-107-그림-개체-속성)을 정정한다.
+
+### 교차 확인한 근거
+
+1. 원본 `samples/2025 행정업무운영 편람(최종).hwp`
+   (SHA-256 `40d6d05eac4d55bdc4b0c62c42d93af104d5123b447581246f36fd15de7bd46f`)의
+   `BodyText/Section3`, 0부터 센 레코드 1135는 tag 85이며 instance ID는
+   `885694781`이다. payload의 `[12,44)`에 있는 INT32 8개는
+   `[0,0,80280,0,80280,30900,0,30900]`이다. 좌표 쌍으로 읽으면
+   `(0,0)`, `(80280,0)`, `(80280,30900)`, `(0,30900)`이다.
+2. 대응 HWPX 원본의 SHA-256은
+   `c6dd7e847a99f219681afc5a29c80a9665c04df9cda4d820a3350d739664fdf6`이다.
+   `Contents/section3.xml`의 같은 instance ID 그림 `imgRect`는 위의 네 점을
+   보존한다. 구역과 바탕쪽을 포함한 그림 113개 모두 좌표 쌍 해석과 일치하며,
+   x/y 분리 배열 해석과 일치하는 것은 0개다.
+3. 독립 참조 구현 hwplib의 고정 SHA `6746c27f17ebf5277493206284aa32044a1839c4`에서
+   [reader](https://github.com/neolord0/hwplib/blob/6746c27f17ebf5277493206284aa32044a1839c4/src/main/java/kr/dogfoot/hwplib/reader/bodytext/paragraph/control/gso/ForControlPicture.java)와
+   [writer](https://github.com/neolord0/hwplib/blob/6746c27f17ebf5277493206284aa32044a1839c4/src/main/java/kr/dogfoot/hwplib/writer/bodytext/paragraph/control/gso/ForControlPicture.java)는
+   `LeftTop`·`RightTop`·`RightBottom`·`LeftBottom`의 x/y를 번갈아 읽고 쓴다.
+   이 참조 구현을 한컴 공식 사양으로 부르지 않는다.
+
+기존 `Picture.border_x`/`border_y`는 앞뒤 INT32 4개를 보존하는 레거시 필드이며,
+HWPX 파서·직렬화기도 같은 scalar 순서를 소비한다. 이미 보존되는 바이트를 필드명에
+맞춰 재배열하지 않는다. 이 정정은 저장 구조에 관한 것으로, 그림의 Print 정수 창·
+보간·압축·장치 픽셀 계산을 새로 규정하거나 잔여 시각 차이의 해결을 입증하지 않는다.
+분석 원본과 113개 대응표는 ignored
+`output/pr-review/issue8153-handbook-raw100-20261022/remaining-raw100-diagnostic/spec-contract-audit/`
+아래에 있으며, 제품의 실행문은 변경하지 않았다.
+
+## 38. 표 참조 BorderFill의 자동 분할 경계선 문맥
+
+표24의 bit10을 꺾인 BackSlash 설명만으로 소비하면 표의 자동 분할 경계선 속성을
+놓친다. 공식 원문 PDF는 보존한다. 표가 참조하는 BorderFill의 별도 경계선 문맥을
+다음과 같이 보완한다. 중심선·셀 대각선의 기존 해석을 모든 문맥에서 바꾸지는 않는다.
+
+- 원본 `samples/issue8610/36849-nars-press-release-20211116.hwp`의 표 참조
+  borderFill15는 attr `0x0400`이며 diagonal 선 종류0이다. 일반 셀 borderFill5의
+  네 변은 0.4mm 실선이다. renderer를 통하지 않고 압축 DocInfo 레코드를 읽었다.
+- 같은 원본의 실제 한컴2020 11.0.0.9136 HWPX 저장은 borderFill15를
+  `breakCellSeparateLine="1"`, `centerLine="NONE"`, `diagonal@type="NONE"`으로
+  발행한다. 정상 대조군 #5885의 표 참조 borderFill3는 attr0, 별도 경계선0이다.
+- [한컴 공식 자동화 설명](https://forum.developer.hancom.com/t/topic/1357)의
+  TableBorderFill 예제는 BreakCellSeparateLine을 켜고 DiagonalType·DiagonalWidth·
+  DiagonalColor로 자동 분할 경계선을 지정한다. 이 선은 셀에 그리는 대각선이 아니다.
+  HWPML BORDERFILL에도 BreakCellSeparateLine이 있으나 기존 설명표는 의미가 비어 있다.
+- 기존 독립 한컴 Print에서 NARS1쪽 하단·2쪽 상하·3쪽 상단에는 전폭 수평선이
+  없고, 실제 마지막 셀 종료선은 유지된다. 별도 선 종류NONE의 직접 관찰 근거다.
+  설정이 꺼진 #5885의 닫힌 경계를 같은 wrap 종류라는 이유로 없애지 않는다.
+
+구현은 원본 속성을 HWP/HWPX 모델과 해소된 스타일에 보존하고, 실제 부분 표의
+내부 내용 컷에서 별도 선 종류·굵기·색을 소비한다. NONE도 명시적인 덮어쓰기다.
+기본 셀/zone 테두리 수집 뒤에 적용해 옛 선을 재생성하지 않으며, 비분할 표와 실제
+최종 종료선은 해당되지 않는다. HWP5 중심선 bit13의 방향 문맥은 구분한다.
+
+[원본 바이트·한컴 저장·독립 PDF 선 증거](../pr/assets/planet6897_20261106/pr8615/break-border/hancom-save-observation.json)와
+[보정 계획](../pr/archives/pr_8615_review_impl.md#자동-분할-경계선의-메인터너-보정-계획)을 따른다.
+이 정정 자체는 최종 Native/fresh WASM 전쪽 시각 검증 통과를 뜻하지 않는다.
+
+## 39. HWPX 누름틀 평문 command — 첫 `;` 항목이 안내문
+
+| 항목 | 내용 |
+|------|------|
+| 스펙 위치 | OWPML `hp:fieldBegin` `CLICK_HERE` 의 `hp:parameters`, §19 의 command 구조 |
+| 스펙 기술 | 누름틀 command 는 §19 의 `Clickhere:set:{len}:Direction:wstring:{n}:{안내문} …` 꼴만 기술 |
+| 실제 저장 | 한컴 HWPX 에 `<hp:stringParam name="Command">본문내용을 입력하세요;</hp:stringParam>` 같은 평문 꼴이 있다. `;` 로 끝나는 항목을 늘어놓고 첫 항목이 안내문이다(`0000.00.00.;0000.00.00.\;charshape=b;` — `\;` 는 항목 안의 `;`) |
+| 한컴 동작 | engine 2020 Print 는 미기입(`dirty="0"`) 누름틀의 내용이 첫 항목과 같으면 안내문으로 보고 그리지 않는다. 같은 쪽의 `dirty="1"` 누름틀 값은 그린다 |
+| 검증 방법 | `samples/issue8985/36385713-plain-command-guide.hwpx` 2쪽(「본문내용을 입력하세요」), `samples/issue8985/3066825-plain-command-guides.hwpx` 1쪽(「0000」「0000.00.00.」「계급」, 대조군 dirty 「성명」) — `pdf/issue8985/*-2020.pdf` |
+| 분포 | 10k 코퍼스 HWPX 3,418건 중 평문 command 의 `dirty="0"`·내용=첫 항목 누름틀은 3건 5필드, `dirty="1"` 평문 command 는 918필드 |
+| 수정 파일 | `src/model/control.rs` (`guide_text()`) |
+| 발견일 | 2026-11-12 (#8985) |
+
+## 40. 채우기 무늬 종류 (표 29) — 0부터 시작
+
+- **발견일**: 2026-11-12, 이슈 #8978.
+- **원문**: [공식 revision 1.3 PDF](../../pdf/%ED%95%9C%EA%B8%80%EB%AC%B8%EC%84%9C%ED%8C%8C%EC%9D%BC%ED%98%95%EC%8B%9D_5.0_revision1.3-hancom-official.pdf)
+  28쪽, 표 29. 1 `-----`, 2 `|||||`, 3 `\\\\\`, 4 `/////`, 5 `+++++`, 6 `xxxxx`로 기술한다.
+  원문 PDF는 변경하지 않는다.
+- **확인한 값**: 같은 순서가 0부터 시작한다. 0 ─, 1 │, 2 ＼, 3 ／, 4 ＋, 5 ×이며 무늬 없음은 -1이다.
+  6과 그 밖의 값은 무늬를 그리지 않는다.
+  [사양 설명본 표 29](%ED%95%9C%EA%B8%80%EB%AC%B8%EC%84%9C%ED%8C%8C%EC%9D%BC%ED%98%95%EC%8B%9D_5.0_revision1.3.md#표-29-채우기-무늬-종류)를 정정한다.
+
+### 교차 확인한 근거
+
+1. `samples/issue8978/fill-patterns-0-6.hwp`
+   (SHA-256 `26062124ea6184245e967b0dbba5a2ee129a076188a0a1d8e6ff65ece5321b2b`)는 7행 표의 오른쪽 칸
+   BorderFill에 무늬 종류 0~6을 그대로 저장한 합성 입력이다. 한글 2024(13.0.0.1408)
+   Print `pdf/issue8978/fill-patterns-0-6-2024.pdf`
+   (SHA-256 `be829f0f4647f895ca9e293bad8c36ad2ea95c14442dfe8cfe4fa86d2bb68ee3`)에서
+   0~5는 위 순서로 그려지고 6은 무늬가 없다.
+2. 같은 한글이 이 파일을 HWPX로 저장한 `samples/issue8978/fill-patterns-0-6.hancom2024.hwpx`
+   (SHA-256 `4733e537608f22f6c9b6a144f97830baae998705bd610d0338807cf668075429`)의 `hatchStyle`은
+   0 `HORIZONTAL`, 1 `VERTICAL`, 2 `SLASH`, 3 `BACK_SLASH`, 4 `CROSS`, 5 `CROSS_DIAGONAL`이고
+   6은 `hatchStyle`을 쓰지 않는다. 이 HWPX의 Print도 HWP와 같은 모양이다.
+   OWPML 스키마 주석은 `BACK_SLASH`를 `\\\\\`, `SLASH`를 `/////`로 적지만 한글은 `SLASH`를 ＼로
+   그린다.
+3. 한컴이 저장한 `samples/hwpspec.hwp`
+   (SHA-256 `64df877f3c4accda0111ecf39d837da889741bb821b220cf61b6c126dc88364d`)의 BorderFill 무늬 2·3을
+   쓰는 13쪽(PDF 23쪽) 「RECORD_DATA (RD)」·「RECORD_HEADER」 행은 `pdf/hwpspec-2024.pdf`에서
+   각각 ＼·／로 그려진다. `samples/` 아래 HWP의 DocInfo 단색 채우기 6,409건은
+   -1이 6,403건, 2가 4건, 3이 2건이며 0은 없다.
+4. 한컴독스 웹 한글 Print(#8978 본문)와 한컴 2020 Print의 무늬 0(#8733
+   `pdf/issue_8733/observed_prints/imported-raw-zero-hwp-2020.pdf`)도 같은 결과다.
+
+IR `SolidFill.pattern_type`은 HWP 저장값을 그대로 둔다. HWPX 파서·직렬화기는 위 2의
+대응을 쓰고, SVG·웹 캔버스·Skia·Studio CanvasKit은 같은 0~5 표로 그린다
+(`src/model/style.rs`의 `HatchStyle`).
+
+## 41. 문단 머리 정보 (표 39) — 글자 모양 참조 `0xFFFFFFFF`의 글머리표 표시
+
+- **발견일**: 2026-11-20, planet6897/rhwp-issue-docs#614.
+- **분류**: 미기술 보완. 공식 원문은 표 39의 「글자 모양 아이디 참조」만 적고, 참조가 없는
+  `0xFFFFFFFF`(HWPX `charPrIDRef="4294967295"`)일 때 마커를 어떤 글자 모양으로 그리는지
+  기술하지 않는다. 원문 PDF는 변경하지 않는다.
+- **확인한 동작**: 참조 없는 머리는 **문단 끝**(문단 나눔 표시) 글자 모양의 글꼴·크기로
+  마커를 그리고, '%' 본문 거리도 그 크기를 기준으로 한다. 문단 첫 글자 모양이 아니다.
+  이 중 **글머리표**는 끝 글자 모양이 진하게여도 진하게를 적용하지 않는다.
+  문단 번호는 같은 참조 없음에서 끝 모양의 진하게를 유지한다.
+
+### 교차 확인한 근거
+
+모두 원본 DocInfo BULLET/NUMBERING·PARA_CHAR_SHAPE 바이트와 독립 한컴 Print의 글꼴·크기·
+렌더 모드(Tr)를 대조했다.
+
+1. `samples/issue614/issue614-bullet-end-char-shape.hwp`(SHA-256 앞 16자리 `f959c73dc62f27da`)
+   2쪽 「추후작성예정」: 글머리표 1(`U+F0A1`, 참조 없음, 거리 50%), 첫 글자 모양 1100HU,
+   끝 1600HU 진하게. 한컴 2022 Print `pdf/issue614/issue614-bullet-end-char-shape-2022.pdf`
+   (`9ee27ab469e4ca95`)는 Wingdings 15.95pt·채움만(Tr 0)으로 그리고, 본문 첫 글자는
+   마커 원점 104.82pt + 16pt×(1+50%) = 128.81pt에서 시작한다. 같은 문서 13쪽의 같은
+   글머리표(끝 1100HU)는 11.03pt다. 같은 쪽 제목 「머리말」의 진하게는 Tr 2로 그린다.
+2. 크기 방향 반례: `1480000-201900042-chemical-labeling-standards`(첫 1200·끝 1000HU)는
+   `U+F0A1`·`U+F09F`를 9.96pt로, `70833-electrical-safety-rule-regulatory-analysis` 12쪽
+   (첫 1000·끝 1200HU)은 `U+F046`을 12.0pt로, `issue4514/sample1-repro` 7쪽의 `-`
+   (첫 1200·끝 900HU)는 9.0pt로 그린다. `task2097/21217935_simsa_jipyo` 7쪽의 `-`는 본문
+   맑은 고딕이 아닌 끝 글자 모양의 굴림으로 그린다.
+3. 진하게 미적용: `issue8795/1351000-201500141_arrhythmia_research_plan` 35·46쪽(끝 1200HU
+   진하게)과 `1341000-201100013-cyber-university-application` 33쪽(첫·끝 진하게)의 Wingdings
+   마커는 Tr 0이다. `hwpx/20260909-para-table` 1쪽(한컴 2024)의 `-`는 본문 HCRDotum-Bold와
+   달리 HCRDotum이고, `pr-1674` 8쪽의 `-`는 첫 글자 진하게·끝 보통에서 채움만이다.
+   본문 Wingdings를 윤곽선 포함(Tr 1·2)으로 그린 한컴 Print도 있다(`k-water-rfp-hwp-2020` 23쪽,
+   `inner-table-01-hwp-2020` 1쪽). Wingdings라서 진하게를 못 그리는 것은 아니다.
+4. 번호 대조군: `synam-001` 4쪽의 번호 `^1.`(참조 없음, 첫 1100·끝 1000HU, 모두 진하게)는
+   MalgunGothicBold 9.96pt다. 크기는 같은 끝 모양 규칙이고 진하게는 유지된다.
+
+문단 끝 크기 상속은 #9177(`dc5f347ae8`)에서 구현했다. 글머리표의 진하게 제외는
+`src/renderer/layout/paragraph_layout/list_marker_geometry.rs`의
+`unreferenced_bullet_marker_style`이 소유하며 줄 나눔·배치·paint가 같은 결과를 소비한다.
+기울임·밑줄 등 다른 꾸밈은 독립 근거가 없어 끝 모양을 그대로 쓴다.
+
 ## 검증 원칙
 
-1. **바이너리 우선**: 스펙 문서보다 실제 바이너리 데이터를 신뢰한다
+1. **사양 우선·불일치 교차 검증**: 공식 사양의 단위·속성·규칙을 먼저 따른다. 실제 결과가
+   다르면 원본 바이트·참조 구현·독립 한컴 출력을 교차 확인해 구현 오류와 사양 오류를 구분하며,
+   휴리스틱이나 현재 rhwp 출력만으로 사양을 바꾸지 않는다.
 2. **3단계 교차 검증**: ① HWP 5.0 공식 스펙 → ② hwplib Java 참조 구현 → ③ 실제 HWP 파일 hex dump
 3. **디버그 덤프**: `eprintln!`으로 원시 바이트를 출력하여 검증 후 제거한다
 4. **색상 검증**: 색상값이 정확히 `#000000`(검정)으로 나오는지 확인한다. 근사값(`#010100` 등)은 바이트 오정렬을 의미한다
 5. **다중 파일 교차 검증**: 가능하면 여러 HWP 파일에서 동일 필드를 검증한다
 6. **0/null 반환 시 의심**: 파서가 0 또는 None을 반환하면 "원래 값이 0"이라는 결론은 스펙 원문과 대조 후에만 내린다
 7. **읽기 관대/쓰기 엄격**: HWP 포맷은 읽기는 관대하지만 쓰기에서 1바이트라도 어긋나면 "파일 손상" 판정. 직렬화 코드는 반드시 한컴 정상 파일과 바이트 단위 비교
-8. **발견 즉시 기록**: 새로운 불일치 발견 시 본 문서에 추가한다
+8. **확인한 오류의 문서 정정**: 확인된 사양 오류는 원문 위치·정정·버전·입력 SHA와 근거를
+   본 문서에 기록하고 사양 설명본·관련 매뉴얼·코드 주석도 함께 수정한다. 공식 원문 PDF는
+   보존한다. [공통 절차](../manual/codex/docs_and_git_workflow.md#사양-우선과-실제-결과-불일치-처리)에
+   따라 구현을 재검증하며 미기술·추정은 확인된 사양 오류와 구분한다.
 
 ---

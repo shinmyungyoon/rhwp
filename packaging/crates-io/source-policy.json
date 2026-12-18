@@ -1,0 +1,323 @@
+{
+  "schema_version": 1,
+  "issue": 8174,
+  "status": "maintainer-directed-0.9.2-local-preparation",
+  "product_release": "0.9.2",
+  "packages": [
+    {
+      "source": "crates/rhwp-contracts",
+      "published_name": "rhwp-contracts",
+      "version": "0.1.0",
+      "include": [
+        "Cargo.toml",
+        "src/**",
+        "LICENSE",
+        "README.md"
+      ],
+      "extra_repository_files": {},
+      "local_dependencies": [],
+      "published_origin": {
+        "source_sha": "c9095c5f67632e6721e800ccc7fb43ea49d26682",
+        "archive_sha256": "562667a1d3cd9fe4e24f7845211024fe098f327d8db925fcb9be91945c823362"
+      }
+    },
+    {
+      "source": "crates/rhwp-ooxml-chart",
+      "published_name": "rhwp-ooxml-chart",
+      "version": "0.1.2",
+      "include": [
+        "Cargo.toml",
+        "src/**",
+        "LICENSE",
+        "README.md"
+      ],
+      "extra_repository_files": {},
+      "local_dependencies": []
+    },
+    {
+      "source": "crates/rhwp-password-crypto",
+      "published_name": "rhwp-password-crypto",
+      "version": "0.1.1",
+      "include": [
+        "Cargo.toml",
+        "src/**",
+        "LICENSE",
+        "README.md"
+      ],
+      "extra_repository_files": {},
+      "local_dependencies": []
+    },
+    {
+      "source": "vendor/rhwp-jpeg-encoder",
+      "published_name": "rhwp-jpeg-encoder",
+      "version": "0.7.1-rhwp.1",
+      "include": [
+        "Cargo.toml",
+        "src/**",
+        "README.md",
+        "RHWP_PATCHES.md",
+        "UPSTREAM.json",
+        "LICENSE-*",
+        "upstream/Cargo.toml.orig"
+      ],
+      "extra_repository_files": {},
+      "local_dependencies": [],
+      "published_origin": {
+        "source_sha": "4a765822988575099104c30081516b2bb7c4ddb5",
+        "archive_sha256": "509f50d0ff86268e903fb0d1c076fed846565c294406071456fde1cf9b57e64a"
+      }
+    },
+    {
+      "source": "vendor/rhwp-jpeg-decoder",
+      "published_name": "rhwp-jpeg-decoder",
+      "version": "0.3.2-rhwp.1",
+      "include": [
+        "Cargo.toml",
+        "src/**",
+        "README.md",
+        "RHWP_PATCHES.md",
+        "UPSTREAM.json",
+        "LICENSE-*"
+      ],
+      "extra_repository_files": {},
+      "local_dependencies": [],
+      "published_origin": {
+        "source_sha": "4a765822988575099104c30081516b2bb7c4ddb5",
+        "archive_sha256": "1f2bd23d396ee20440f3909fe3248dc749272f0952b7387b11eababecf9ec9af"
+      }
+    },
+    {
+      "source": "vendor/rhwp-zune-jpeg",
+      "published_name": "rhwp-zune-jpeg",
+      "version": "0.5.15-rhwp.1",
+      "include": [
+        "Cargo.toml",
+        "src/**",
+        "README.md",
+        "README.ijg",
+        "RHWP_PATCHES.md",
+        "UPSTREAM.json",
+        "LICENSE-*"
+      ],
+      "extra_repository_files": {},
+      "local_dependencies": [],
+      "published_origin": {
+        "source_sha": "4a765822988575099104c30081516b2bb7c4ddb5",
+        "archive_sha256": "81405ea92f5547ef9568bd5970ef4e033a1e0a99462c4873b9adcce0880eba43"
+      }
+    },
+    {
+      "source": "vendor/svg2pdf",
+      "published_name": "rhwp-svg2pdf",
+      "version": "0.13.0-rhwp.1",
+      "include": [
+        "Cargo.toml",
+        "src/**",
+        "README.md",
+        "RHWP_PATCHES.md",
+        "LICENSE-*",
+        "NOTICE"
+      ],
+      "extra_repository_files": {},
+      "local_dependencies": [],
+      "published_origin": {
+        "source_sha": "4a765822988575099104c30081516b2bb7c4ddb5",
+        "archive_sha256": "74e743c35b8291f385f83f29b8f86ab37b3c289e1e5d165702b76751cec12a00"
+      }
+    },
+    {
+      "source": "vendor/rhwp-codec-resource",
+      "published_name": "rhwp-codec-resource",
+      "version": "0.1.1",
+      "include": [
+        "Cargo.toml",
+        "src/**",
+        "LICENSE",
+        "README.md"
+      ],
+      "extra_repository_files": {},
+      "local_dependencies": [],
+      "published_origin": {
+        "source_sha": "981ce66b4183b13c1a3b5907e04a8969c8c42034",
+        "archive_sha256": "09f4a718154c71510452308755202eeb9a0a61c12f0c28db7f76cea58e165712"
+      }
+    },
+    {
+      "source": "vendor/rhwp-hayro-ccitt",
+      "published_name": "rhwp-hayro-ccitt",
+      "version": "0.3.0-rhwp.2",
+      "include": [
+        "Cargo.toml",
+        "src/**",
+        "LICENSE-*",
+        "README.md",
+        "NOTICE",
+        "RHWP_PATCHES.md",
+        "UPSTREAM_FILES.json",
+        "upstream/**"
+      ],
+      "extra_repository_files": {},
+      "local_dependencies": [
+        "rhwp-codec-resource"
+      ],
+      "published_origin": {
+        "source_sha": "981ce66b4183b13c1a3b5907e04a8969c8c42034",
+        "archive_sha256": "9035ef7476f22e8f5178e311874c27c3b20b12bb1c85bc71209e986f9b60f00a"
+      }
+    },
+    {
+      "source": "vendor/rhwp-hayro-jbig2",
+      "published_name": "rhwp-hayro-jbig2",
+      "version": "0.3.0-rhwp.2",
+      "include": [
+        "Cargo.toml",
+        "src/**",
+        "LICENSE-*",
+        "README.md",
+        "NOTICE",
+        "RHWP_PATCHES.md",
+        "UPSTREAM_FILES.json",
+        "upstream/**"
+      ],
+      "extra_repository_files": {},
+      "local_dependencies": [
+        "rhwp-hayro-ccitt",
+        "rhwp-codec-resource"
+      ],
+      "published_origin": {
+        "source_sha": "981ce66b4183b13c1a3b5907e04a8969c8c42034",
+        "archive_sha256": "73e43fff7574ee533fe232f22a72773210879fbe05b17c13b0f9e66d75e1a7be"
+      }
+    },
+    {
+      "source": "vendor/rhwp-hayro-jpeg2000",
+      "published_name": "rhwp-hayro-jpeg2000",
+      "version": "0.4.0-rhwp.2",
+      "include": [
+        "Cargo.toml",
+        "src/**",
+        "assets/**",
+        "LICENSE-*",
+        "README.md",
+        "NOTICE",
+        "RHWP_PATCHES.md",
+        "UPSTREAM_FILES.json",
+        "upstream/**"
+      ],
+      "extra_repository_files": {},
+      "local_dependencies": [
+        "rhwp-codec-resource"
+      ],
+      "published_origin": {
+        "source_sha": "981ce66b4183b13c1a3b5907e04a8969c8c42034",
+        "archive_sha256": "eb0bbddc988261baf4fa9fafce195121bcb945d580cb496ea0475480de3c618c"
+      }
+    },
+    {
+      "source": "vendor/rhwp-qcms",
+      "published_name": "rhwp-qcms",
+      "version": "0.3.0-rhwp.2",
+      "include": [
+        "Cargo.toml",
+        "src/**",
+        "COPYING",
+        "LICENSE",
+        "README.md",
+        "RHWP_PATCHES.md",
+        "UPSTREAM_FILES.json",
+        "upstream/**"
+      ],
+      "extra_repository_files": {},
+      "local_dependencies": [
+        "rhwp-codec-resource"
+      ],
+      "published_origin": {
+        "source_sha": "981ce66b4183b13c1a3b5907e04a8969c8c42034",
+        "archive_sha256": "581bb268ee625c3deae6304bba617aab3257991094133db0bb9f9a060342e17d"
+      }
+    },
+    {
+      "source": "vendor/rhwp-pdf-import-backend",
+      "published_name": "rhwp-pdf-import-backend",
+      "version": "0.3.78-rhwp.2",
+      "include": [
+        "Cargo.toml",
+        "src/**",
+        "include/**",
+        "README.md",
+        "RHWP_PATCHES.md",
+        "UPSTREAM_FILES.json",
+        "upstream/Cargo.toml.orig",
+        "rustfmt.toml",
+        "LICENSE-*",
+        "NOTICE",
+        "TRADEMARKS.md"
+      ],
+      "extra_repository_files": {},
+      "local_dependencies": [
+        "rhwp-jpeg-decoder",
+        "rhwp-zune-jpeg",
+        "rhwp-codec-resource",
+        "rhwp-hayro-jbig2",
+        "rhwp-hayro-jpeg2000",
+        "rhwp-qcms"
+      ],
+      "published_origin": {
+        "source_sha": "981ce66b4183b13c1a3b5907e04a8969c8c42034",
+        "archive_sha256": "5b8831f27b9005d8ddf2fd4d6e7a9511c1caa0126deb56566b0e6094a32906d4"
+      }
+    },
+    {
+      "source": ".",
+      "published_name": "rhwp",
+      "version": "0.9.2",
+      "include": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "build.rs",
+        "src/**",
+        "LICENSE",
+        "README.md",
+        "README_EN.md",
+        "THIRD_PARTY_LICENSES.md",
+        "llms.txt",
+        "saved/blank2010.hwp",
+        "assets/fonts/enclosed-pua-metrics.json",
+        "assets/fonts/LatinModernMath-VariableOutline-subset.otf",
+        "assets/fonts/MANIFEST-RHWP-LMM-VariableOutline.txt",
+        "assets/fonts/NotoSansMath-Regular.woff2",
+        "assets/native-skia/RHWPParagraphMark-Regular.ttf",
+        "scripts/generate-paragraph-mark-font.py",
+        "assets/fonts/licenses/*.txt",
+        "assets/fonts/licenses/*.md",
+        "assets/fonts/licenses/font-notices.json",
+        "assets/fonts/licenses/HappinessSans-LICENSE.pdf",
+        "assets/font-rules/font_rule_registry_v2.json",
+        "data/font-metrics/nimbus-roman/**",
+        "mydocs/manual/agent_knowledge_map.md",
+        "mydocs/manual/agent_troubleshooting_guide.md",
+        "mydocs/manual/gym_optional_tool.md",
+        "mydocs/manual/recipes/01_fill_form_and_submit.md",
+        "mydocs/manual/recipes/02_table_csv_roundtrip.md",
+        "mydocs/manual/recipes/03_redact_before_sharing.md",
+        "mydocs/manual/recipes/04_safety_check_untrusted_doc.md",
+        "mydocs/manual/recipes/05_mail_merge_batch_fill.md",
+        "mydocs/manual/recipes/06_visual_regression_before_after.md",
+        "mydocs/tech/agent_roadmap/atlas_r1_r200.md",
+        "packaging/crates-io/README_PACKAGE.md",
+        "packaging/crates-io/examples/pdf_isolation_host.rs"
+      ],
+      "extra_repository_files": {},
+      "local_dependencies": [
+        "rhwp-jpeg-encoder",
+        "rhwp-contracts",
+        "rhwp-ooxml-chart",
+        "rhwp-password-crypto",
+        "rhwp-svg2pdf",
+        "rhwp-pdf-import-backend",
+        "rhwp-zune-jpeg",
+        "rhwp-codec-resource"
+      ]
+    }
+  ]
+}

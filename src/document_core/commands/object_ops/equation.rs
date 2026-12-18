@@ -280,6 +280,7 @@ impl DocumentCore {
         // 돌아 한컴이 저장한 상자 크기를 rhwp 계산값으로 바꿨다(corpus 수식 2257건 전부 해당).
         let script_before = eq.script.clone();
         let font_size_before = eq.font_size;
+        let font_name_before = eq.font_name.clone();
 
         if let Some(s) = json_str(props_json, "script") {
             eq.script = s;
@@ -306,15 +307,22 @@ impl DocumentCore {
         // 스크립트·글자크기 편집의 자동 크기 재계산은 종전대로 동작한다.
         let explicit_width = json_u32(props_json, "width").is_some();
         let explicit_height = json_u32(props_json, "height").is_some();
-        let size_driver_changed = eq.script != script_before || eq.font_size != font_size_before;
-        if size_driver_changed && (!explicit_width || !explicit_height) {
-            let (width, height) =
-                crate::renderer::equation::intrinsic_size_hwp(&eq.script, eq.font_size);
+        // [#8927] 글꼴 이름도 크기를 정한다. 두 원본 수식 face는 그리스 문자 등의 전진폭이
+        // 달라 같은 script의 폭이 다르다(10pt `alpha + beta LEQ gamma`: 4375/4300HU).
+        let size_driver_changed = eq.script != script_before
+            || eq.font_size != font_size_before
+            || eq.font_name != font_name_before;
+        let explicit_baseline = json_i32(props_json, "baseline").is_some();
+        if size_driver_changed && (!explicit_width || !explicit_height || !explicit_baseline) {
+            let frame = crate::renderer::equation::produced_frame::produced_frame(eq);
             if !explicit_width {
-                eq.common.width = width;
+                eq.common.width = frame.width;
             }
             if !explicit_height {
-                eq.common.height = height;
+                eq.common.height = frame.height;
+            }
+            if let (false, Some(baseline)) = (explicit_baseline, frame.baseline) {
+                eq.baseline = baseline;
             }
         }
 
@@ -359,7 +367,13 @@ impl DocumentCore {
         cell_para_idx: Option<usize>,
         props_json: &str,
     ) -> Result<String, HwpError> {
+        use crate::document_core::helpers::json_u32;
+        use crate::parser::hml::implicit_equation_print::{
+            fallback_frame, uses_fallback_placement,
+        };
+
         let dpi = self.dpi;
+        let hml_frame = (self.source_format == crate::parser::FileFormat::Hml).then(fallback_frame);
         let eq = self.find_equation_mut(
             section_idx,
             parent_para_idx,
@@ -367,7 +381,75 @@ impl DocumentCore {
             cell_idx,
             cell_para_idx,
         )?;
+        let previous_flow = (
+            eq.common.treat_as_char,
+            crate::renderer::equation::flow_metrics_hwp(eq),
+            (
+                eq.common.margin.left,
+                eq.common.margin.right,
+                eq.common.margin.top,
+                eq.common.margin.bottom,
+            ),
+            eq.common.affect_line_spacing,
+        );
+        let implicit_frame = hml_frame.filter(|frame| {
+            (eq.common.width, eq.common.height) == (frame.width, frame.height)
+                && uses_fallback_placement(&eq.common)
+        });
         Self::apply_equation_properties(eq, dpi, props_json);
+        // HML의 생략된 상자는 스크립트 잉크와 독립적이다. 요청에서 지정하지
+        // 않은 축은 기존 프레임으로 두어 저장한 HML도 같은 위치로 열린다.
+        if let Some(frame) = implicit_frame.filter(|_| uses_fallback_placement(&eq.common)) {
+            if json_u32(props_json, "width").is_none() {
+                eq.common.width = frame.width;
+            }
+            if json_u32(props_json, "height").is_none() {
+                eq.common.height = frame.height;
+            }
+        }
+        let current_flow = (
+            eq.common.treat_as_char,
+            crate::renderer::equation::flow_metrics_hwp(eq),
+            (
+                eq.common.margin.left,
+                eq.common.margin.right,
+                eq.common.margin.top,
+                eq.common.margin.bottom,
+            ),
+            eq.common.affect_line_spacing,
+        );
+        let inline_flow_changed =
+            (previous_flow.0 || current_flow.0) && previous_flow != current_flow;
+
+        // 편집한 슬롯·기준선은 공통 줄 구성에서도 소비해야 한다. paint만
+        // 재조판하면 저장 LineSeg의 옛 기준선·점유 높이가 그대로 남는다.
+        // 색상·getter 봉지 같은 비기하 편집은 기존 저장 프레임을 유지한다.
+        if inline_flow_changed {
+            if let (Some(cell), Some(paragraph)) = (cell_idx, cell_para_idx) {
+                self.reflow_cell_paragraph(
+                    section_idx,
+                    parent_para_idx,
+                    control_idx,
+                    cell,
+                    paragraph,
+                );
+            } else {
+                let stored_end = crate::renderer::composer::paragraph_flow_end(
+                    &self.document.sections[section_idx].paragraphs[parent_para_idx],
+                );
+                self.reflow_paragraph(section_idx, parent_para_idx);
+                let hwp3_layout = self.document.layout_profile().hwp3_layout();
+                crate::renderer::composer::recalculate_section_vpos(
+                    &mut self.document.sections[section_idx].paragraphs,
+                    parent_para_idx,
+                    None,
+                    stored_end,
+                    &self.styles,
+                    self.dpi,
+                    hwp3_layout,
+                );
+            }
+        }
 
         // 셀 수식은 최외곽 문단의 측정 revision을 무효화한다.
         if cell_idx.is_some() {
@@ -389,14 +471,14 @@ impl DocumentCore {
         font_size_hwpunit: u32,
         color: u32,
     ) -> Result<String, HwpError> {
+        use crate::renderer::equation::document_script::tokenize;
         use crate::renderer::equation::layout::EqLayout;
         use crate::renderer::equation::parser::EqParser;
         use crate::renderer::equation::svg_render::{eq_color_to_svg, render_equation_svg};
-        use crate::renderer::equation::tokenizer::tokenize;
 
         let font_size_px = crate::renderer::hwpunit_to_px(font_size_hwpunit as i32, self.dpi);
         let tokens = tokenize(script);
-        let ast = EqParser::new(tokens).parse();
+        let ast = EqParser::for_document(tokens).parse();
         let layout_box = EqLayout::new(font_size_px).layout(&ast);
         let color_str = eq_color_to_svg(color);
         let svg_fragment = render_equation_svg(&layout_box, &color_str, font_size_px);
@@ -440,60 +522,7 @@ impl DocumentCore {
             return Err(not_an_equation_error(&para.controls[control_idx]));
         }
 
-        let text_chars: Vec<char> = para.text.chars().collect();
-        let mut ci = 0usize;
-        let mut prev_end: u32 = 0;
-        let mut gap_start: Option<u32> = None;
-        'outer: for i in 0..text_chars.len() {
-            let offset = if i < para.char_offsets.len() {
-                para.char_offsets[i]
-            } else {
-                prev_end
-            };
-            while prev_end + 8 <= offset && ci < para.controls.len() {
-                if ci == control_idx {
-                    gap_start = Some(prev_end);
-                    break 'outer;
-                }
-                ci += 1;
-                prev_end += 8;
-            }
-            let char_size: u32 = if text_chars[i] == '\t' {
-                8
-            } else if text_chars[i].len_utf16() == 2 {
-                2
-            } else {
-                1
-            };
-            prev_end = offset + char_size;
-        }
-        if gap_start.is_none() {
-            while ci < para.controls.len() {
-                if ci == control_idx {
-                    gap_start = Some(prev_end);
-                    break;
-                }
-                ci += 1;
-                prev_end += 8;
-            }
-        }
-
-        if let Some(gs) = gap_start {
-            let threshold = gs + 8;
-            for offset in para.char_offsets.iter_mut() {
-                if *offset >= threshold {
-                    *offset -= 8;
-                }
-            }
-        }
-
-        para.controls.remove(control_idx);
-        if control_idx < para.ctrl_data_records.len() {
-            para.ctrl_data_records.remove(control_idx);
-        }
-        if para.char_count >= 8 {
-            para.char_count -= 8;
-        }
+        para.remove_control(control_idx);
 
         Self::reflow_paragraph_line_segs_after_control_delete(para, &self.styles, self.dpi);
         section.raw_stream = None;
@@ -538,7 +567,17 @@ impl DocumentCore {
             )));
         }
 
-        let (width, height) = crate::renderer::equation::intrinsic_size_hwp(script, font_size);
+        // [#8927] 한컴은 저장된 수식 프레임을 그대로 연다. 그리는 쪽과 같은 원본 face
+        // 조판의 프레임과 기준선을 저장한다.
+        let frame = crate::renderer::equation::produced_frame::produced_frame(&Equation {
+            script: script.to_string(),
+            font_size,
+            baseline: 85,
+            version_info: "Equation Version 60".to_string(),
+            font_name: "HYhwpEQ".to_string(),
+            ..Default::default()
+        });
+        let (width, height) = (frame.width, frame.height);
         let equation_order = self.document.sections[section_idx]
             .paragraphs
             .iter()
@@ -567,8 +606,9 @@ impl DocumentCore {
             common: CommonObjAttr {
                 ctrl_id: CTRL_EQUATION,
                 // 한컴 저장본의 인라인 수식 계약: 문단 기준 위치, 절대 크기,
-                // 글자처럼 취급, 글과 함께 이동, 위아래 배치.
+                // 글자처럼 취급, 글과 함께 이동, 위아래 배치, 수식 번호 범주(bit 26-27 = 3).
                 attr: 0x0C2A_2311,
+                numbering_type: crate::model::shape::ObjectNumberingType::Equation,
                 treat_as_char: true,
                 width,
                 height,
@@ -584,14 +624,13 @@ impl DocumentCore {
                 vert_rel_to: VertRelTo::Para,
                 horz_rel_to: HorzRelTo::Para,
                 text_wrap: TextWrap::TopAndBottom,
-                hwp5_gen_shape_attr_bit26: true,
                 description: "수식입니다.".to_string(),
                 ..Default::default()
             },
             script: script.to_string(),
             font_size,
             color,
-            baseline: 85,
+            baseline: frame.baseline.unwrap_or(85),
             version_info: "Equation Version 60".to_string(),
             font_name: "HYhwpEQ".to_string(),
             ..Default::default()
@@ -630,7 +669,23 @@ impl DocumentCore {
         // ColumnDef(다단)·margin_gutter·가로 용지·양면 짝수쪽 여백 교환·손상
         // PageDef 의 A4 폴백을 모두 놓친다 — 그리고 그 결과가 디스크로 나간다.
         // 대화형 편집의 관문과 같은 한 곳을 쓴다.
+        // [#8927] 높아진 수식 줄만큼 뒤 문단의 저장 세로 위치도 다시 잇는다. 글자 입력·
+        // 수식 속성 편집과 같은 순서다. 잇지 않으면 저장본을 다시 연 rhwp가 뒤 문단을
+        // 옛 위치에 그려 수식 줄과 겹친다(한글은 열 때 다시 계산해 드러나지 않는다).
+        let stored_end = crate::renderer::composer::paragraph_flow_end(
+            &self.document.sections[section_idx].paragraphs[para_idx],
+        );
         self.reflow_paragraph(section_idx, para_idx);
+        let hwp3_layout = self.document.layout_profile().hwp3_layout();
+        crate::renderer::composer::recalculate_section_vpos(
+            &mut self.document.sections[section_idx].paragraphs,
+            para_idx,
+            None,
+            stored_end,
+            &self.styles,
+            self.dpi,
+            hwp3_layout,
+        );
 
         self.recompose_section(section_idx);
         self.paginate_if_needed();

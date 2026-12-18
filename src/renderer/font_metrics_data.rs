@@ -8,6 +8,106 @@ use std::sync::OnceLock;
 
 use crate::renderer::font_rule_layout_metric_projection::find_font_rule_layout_metric;
 
+#[path = "font_metrics_vertical.rs"]
+mod vertical;
+pub(crate) use vertical::{font_line_box_em, win_descent_em};
+
+#[path = "font_metric_han_santteut.rs"]
+mod han_santteut;
+
+#[path = "font_metric_legacy_faces.rs"]
+mod legacy_faces;
+
+#[path = "font_metric_hci_poppy.rs"]
+mod hci_poppy;
+
+#[path = "font_metric_hci_tulip.rs"]
+mod hci_tulip;
+
+#[path = "font_metric_math_alphabet.rs"]
+mod math_alphabet;
+
+#[path = "font_metric_math_symbols.rs"]
+mod math_symbols;
+
+#[path = "font_metric_cjk_punctuation.rs"]
+mod cjk_punctuation;
+#[path = "font_metric_supplementary_pictographs.rs"]
+mod supplementary_pictographs;
+
+#[path = "font_metric_contextual_scripts.rs"]
+mod contextual_scripts;
+pub(crate) use contextual_scripts::indic_number_print_notdef_em;
+#[path = "font_metric_math_symbol_blocks.rs"]
+mod math_symbol_blocks;
+
+#[path = "font_metric_hangul_jamo.rs"]
+mod hangul_jamo;
+
+pub(crate) fn uses_hangul_jamo_overlay(metric: &FontMetric, character: char) -> bool {
+    hangul_jamo::width(metric, character).is_some()
+}
+/// 실제 선택한 주 글꼴의 음절 폭을 일반 한글과 같은 단위로 반환한다.
+pub(crate) fn old_hangul_syllable_advance_em(
+    family: &str,
+    bold: bool,
+    italic: bool,
+    glyph: char,
+) -> Option<f64> {
+    let found = find_metric(family, bold, italic)?;
+    let width = hangul_jamo::compatibility_syllable_width(found.metric, glyph)?;
+    Some(f64::from(width) / f64::from(found.metric.em_size))
+}
+
+/// 원본 주 프로그램의 cmap과 문서가 지정한 바로 다음 face의 hmtx로
+/// 옛한글 한 음절의 공급자를 결정한다. 미등록 프로그램은 결측으로 간주하지 않는다.
+pub(crate) fn declared_old_hangul_fallback(
+    style: &super::TextStyle,
+    glyph: char,
+) -> Option<(MetricLookupDecision<'_>, f64)> {
+    let cluster = super::pua_oldhangul::map_pua_old_hangul(glyph)?;
+    let primary = style.native_otf_metrics.as_ref()?;
+    if style.source_font_is_hft
+        || primary.primary_has_glyph(glyph) != Some(false)
+        || cluster
+            .iter()
+            .any(|&ch| primary.primary_has_glyph(ch) != Some(false))
+    {
+        return None;
+    }
+    let supplier = style
+        .font_family
+        .split(',')
+        .nth(1)?
+        .trim()
+        .trim_matches(['\'', '"']);
+    let selected = find_metric_decision(supplier, style.bold, style.italic)?;
+    let width = hangul_jamo::compatibility_syllable_width(selected.metric, glyph)?;
+    Some((
+        selected,
+        f64::from(width) / f64::from(selected.metric.em_size),
+    ))
+}
+
+#[path = "font_metric_symbol_slot_chars.rs"]
+mod symbol_slot_chars;
+
+#[path = "font_metric_nimbus_roman.rs"]
+mod nimbus_roman;
+
+pub(crate) use legacy_faces::{
+    centered_bar_advance_em as original_hft_centered_bar_advance_em,
+    is_metric_face as is_legacy_hft_metric_face, metric_face_name as legacy_hft_metric_face,
+};
+
+/// 독립 Print와 원본 HFT에서 확인한 전진 표인지 구분한다.
+/// 표시용 글꼴 프로그램의 hmtx는 이 표의 원본 정밀도를 대신하지 않는다.
+pub(crate) fn is_verified_original_hft_advance(metric: &FontMetric) -> bool {
+    hci_poppy::METRICS
+        .iter()
+        .any(|source| std::ptr::eq(source, metric))
+}
+
 #[derive(Debug)]
 pub struct HangulMetric {
     pub cho_groups: u8,
@@ -29,6 +129,19 @@ pub struct FontMetric {
     pub hangul: Option<&'static HangulMetric>,
 }
 
+/// Source SFNT hhea descent for the Windows Korean UI families. Like the
+/// generated advance tables this is program metadata, independent of an
+/// installed rendering substitute. Gulim.ttc faces 0..=3 have upem=1024 and
+/// descender=-145; provenance is recorded with the TAC baseline qualification.
+/// Other programs retain the caller's existing compatibility fallback.
+pub(crate) fn source_descent_em(name: &str, bold: bool, italic: bool) -> Option<f64> {
+    let metric = find_metric(name, bold, italic)?.metric;
+    match metric.name {
+        "Gulim" | "GulimChe" | "Dotum" | "DotumChe" => Some(145.0 / 1024.0),
+        _ => None,
+    }
+}
+
 #[derive(Debug)]
 pub struct LatinRange {
     pub start: u32,
@@ -39,6 +152,9 @@ pub struct LatinRange {
 impl FontMetric {
     pub fn get_width(&self, ch: char) -> Option<u16> {
         let code = ch as u32;
+        if let Some(width) = hangul_jamo::width(self, ch) {
+            return Some(width);
+        }
         // 한글 음절 (U+AC00~U+D7A3)
         if code >= 0xAC00 && code <= 0xD7A3 {
             if let Some(h) = self.hangul {
@@ -62,9 +178,159 @@ impl FontMetric {
             let Some(&w) = range.widths.get(idx) else {
                 continue;
             };
-            return if w > 0 { Some(w) } else { None };
+            return if w > 0 {
+                Some(w)
+            } else {
+                supplementary_pictographs::width(self, ch)
+                    .or_else(|| contextual_scripts::width(self, ch))
+            };
         }
-        None
+        // 기존 범위는 그대로 우선하며, 확인된 프로그램의 누락 구간만 보충한다.
+        verified_technical_symbol_width(self, ch)
+            .or_else(|| verified_ring_operator(self, ch).filter(|&width| width != 0))
+            .or_else(|| math_symbols::width(self, ch))
+            .or_else(|| math_alphabet::width(self, ch))
+            .or_else(|| math_symbol_blocks::width(self, ch))
+            .or_else(|| supplementary_pictographs::width(self, ch))
+            .or_else(|| contextual_scripts::width(self, ch))
+            .or_else(|| symbol_slot_chars::width(self, ch))
+    }
+}
+
+include!("font_metrics_technical_symbols.rs");
+
+/// 원형 연산자를 공급한 실제 프로그램의 cmap과 hmtx.
+/// 굴림(Gulim.ttf 6ff0f495, gulim.ttc 4b9ac63e 제0 face)에는 글리프가 없다.
+/// 교육자료의 한컴 2020 Print는 HDOTUM, 2024 Print는 HANBatang을 공급했다.
+/// 대체 글꼴마다 자연 전진이 달라 기존 대체 체인에서 선택한 프로그램의 값을 쓴다.
+fn verified_ring_operator(metric: &FontMetric, ch: char) -> Option<u16> {
+    match (metric.name, metric.em_size, metric.bold, metric.italic, ch) {
+        ("Gulim", 1024, false, false, '\u{2218}') => Some(0),
+        ("Haansoft Dotum", 1024, false, false, '\u{2218}') => Some(512), // HDOTUM.ttf 63738010
+        ("HCR Batang", 1000, false, false, '\u{2218}') => Some(970),     // HANBatang.ttf c5d54476
+        _ => None,
+    }
+}
+
+/// 실제 프로그램에서 확인한 cmap. DB의 미수집 범위를 glyph 결측으로 취급하지 않는다.
+pub(crate) fn verified_metric_has_glyph(metric: &FontMetric, ch: char) -> Option<bool> {
+    if nimbus_roman_metric_source(metric).is_some() {
+        // These ranges cover the actual program's complete Unicode cmap.
+        return Some(metric.get_width(ch).is_some());
+    }
+    verified_program_has_glyph(metric, ch)
+        .or_else(|| verified_ring_operator(metric, ch).map(|width| width != 0))
+        .or_else(|| math_symbols::has_glyph(metric, ch))
+        .or_else(|| math_alphabet::entry(metric, ch).map(|(present, _)| present))
+        .or_else(|| cjk_punctuation::primary_has_glyph(metric.name, metric.bold, metric.italic, ch))
+        .or_else(|| math_symbol_blocks::entry(metric, ch).map(|(present, _)| present))
+        .or_else(|| supplementary_pictographs::entry(metric, ch).map(|(present, _)| present))
+        .or_else(|| contextual_scripts::entry(metric, ch).map(|(present, _)| present))
+        .or_else(|| symbol_slot_chars::entry(metric, ch).map(|(present, _)| present))
+}
+
+/// DB 항목이 없어도 확인한 원 face의 cmap은 독립적으로 조회한다.
+pub(crate) fn verified_named_program_has_glyph(
+    family: &str,
+    bold: bool,
+    italic: bool,
+    ch: char,
+) -> Option<bool> {
+    math_alphabet::primary_has_glyph(family, bold, italic, ch)
+        .or_else(|| cjk_punctuation::primary_has_glyph(family, bold, italic, ch))
+        .or_else(|| supplementary_pictographs::primary_has_glyph(family, bold, italic, ch))
+        .or_else(|| contextual_scripts::primary_has_glyph(family, bold, italic, ch))
+}
+
+/// 확인한 원 프로그램의 결측 글리프 공급 체인. 기본 face의 폭 계약은 바꾸지 않는다.
+pub(crate) fn verified_program_glyph_fallback_families(face: &str) -> &'static [&'static str] {
+    // HMKMM.TTF의 cmap에는 U+2024가 없고 HBATANG.TTF에는 있다.
+    // 독립 개인정보 Print의 같은 제목도 휴먼명조 사이에서 이 기호만
+    // Haansoft Batang으로 출력한다. 이름 별칭은 기존 메트릭 선택기가 해소한다.
+    match find_metric(face, false, false).map(|found| found.metric.name) {
+        Some(
+            "HumanMyeongJo"
+            | "DotumChe"
+            | "HYSinMyeongJo-Medium"
+            | "HYHeadLine-Medium"
+            | "MBatang"
+            | "BatangChe",
+        ) => &["Haansoft Batang"],
+        // Gulim U+2024의 측정도 아래 verified_missing_glyph_supplier가
+        // HDOTUM에 맡긴다. 같은 공급자를 실제 paint 후보에도 전달한다.
+        // [#8619] Dotum 도 같은 gulim.ttc 의 U+2024 결측이며 독립 Print 는 HDOTUM 으로 그린다.
+        Some("Gulim" | "Dotum") => &["Haansoft Dotum"],
+        _ => &[],
+    }
+}
+
+/// 원 프로그램의 결측과 독립 Print의 공급 face를 함께 확인한 기호만 해소한다.
+/// 폭 표의 누락만으로 공급자를 추측하지 않으며, HFT 호환 폭과의 경계는 호출자가 지킨다.
+pub(crate) fn verified_missing_glyph_supplier(
+    metric: &FontMetric,
+    ch: char,
+) -> Option<&'static str> {
+    match (metric.name, metric.em_size, metric.bold, metric.italic, ch) {
+        // 독립 한컴 2024 Print online-search-rfp의 5·6쪽은 MBatang에 없는
+        // 영문·숫자·구두점을 한컴바탕으로 그린다. 원본 한글의 공급은 유지한다.
+        ("MBatang", 1000, false, false, ch) if mbatang_print_missing_glyph(ch) => {
+            Some("Haansoft Batang")
+        }
+        // batang.TTC(0ea38ac5…c2c8)의 BatangChe face에는 U+2027이 없다.
+        // 독립 한컴 2024 Print labor-survey-2022h1 15쪽의 공급자도 한컴바탕이다.
+        ("BatangChe", 1024, false, false, '\u{2027}') => Some("Haansoft Batang"),
+        // 나눔고딕 Regular에는 U+2027이 없다. 심결제도 연구보고서 107쪽
+        // 한/글 2024 Print의 세 점은 HBATANG의 178/1024em으로 전진한다.
+        ("NanumGothic", 1000, false, false, '\u{2027}') => Some("Haansoft Batang"),
+        // 휴먼명조 HMKMM_MAC.TTF의 cmap에는 긴 줄표가 없다. tac-img-02의 한컴 2024
+        // Print 24쪽과 29쪽에서는 HBATANG이 이 글리프를 881/1024em으로 공급한다.
+        ("HumanMyeongJo", 1024, false, false, '\u{2014}') => Some("Haansoft Batang"),
+        // arial.ttf b2374214…abfd의 cmap에는 두 점이 없다. 명시적 Arial
+        // 대조군의 독립 한컴2020 Print는 두 문자 모두 HBATANG으로 출력한다.
+        // Arial의 다른 문자나 다른 weight/style의 공급자는 변경하지 않는다.
+        ("Arial", 2048, false, false, '\u{2024}' | '\u{2027}') => Some("Haansoft Batang"),
+        // gulim.TTC의 DotumChe cmap에는 U+2024가 없다(SHA ed750275…776c).
+        // 근린생활시설 표의 독립 Print는 HBATANG의 0.173em 글리프로 출력하며,
+        // HBATANG.TTF의 hmtx 178/1024도 같은 자연 전진을 확인한다.
+        // AIFT의 독립 한컴 Print 22쪽도 돋움체에 없는 U+22C5를 한컴바탕
+        // glyph 6으로 출력한다. Print hmtx와 HBATANG.TTF 모두 1024/1024em이다.
+        ("DotumChe", 1024, false, false, '\u{2024}' | '\u{22C5}') => Some("Haansoft Batang"),
+        // 같은 gulim.TTC의 GulimChe도 이 글리프가 없다. 위임전결규정의
+        // 독립2020 Print44·86쪽은 HBATANG178/1024em과 같은 윤곽으로 공급한다.
+        // 폭 표에 없는 문자를 고정폭1em으로 추정하지 않는다. 다른 기호는 유지한다.
+        ("GulimChe", 1024, false, false, '\u{2024}') => Some("Haansoft Batang"),
+        // [#8419] batang.ttc(SHA 51d9a8d4…c9d8)의 Batang cmap에도 U+2024가 없다.
+        // 10645 운영지침의 독립 한컴2022 Print는 바탕 사이의 `․`만 Haansoft Batang
+        // CID 글꼴로 출력한다. U+2027도 화학 원본의 독립2020 Print에서 같은
+        // 공급자와 178/1024em 전진을 확인했다. 다른 weight/style은 추정하지 않는다.
+        ("Batang", 1024, false, false, '\u{2024}' | '\u{2027}') => Some("Haansoft Batang"),
+        // H2GTRE.TTF(ca822120…5c234)에는 U+2027이 없다. 화학 원본의
+        // 독립 한컴2020 Print는 견고딕 제목 사이의 이 문자만 HBATANG
+        // glyph7(178/1024em)로 출력한다. HFT·다른 스타일은 별개다.
+        ("HYGothic-Extra", 1024, false, false, '\u{2027}') => Some("Haansoft Batang"),
+        // 법원 서식 Print의 Haansoft Dotum CID 3과 HDOTUM hmtx의 대응.
+        ("Gulim", 1024, false, false, '\u{2024}' | '\u{2027}') => Some("Haansoft Dotum"),
+        // [#8619] gulim.ttc(SHA 05a38ff2…ee12)의 Dotum cmap에도 U+2024가 없다.
+        // 평가결과서(docs#648)의 독립 한컴2022 Print는 돋움 사이의 `․`만 Haansoft
+        // Dotum CID 글꼴의 0.173em으로 출력한다. U+2027과 다른 weight/style은 바꾸지 않는다.
+        ("Dotum", 1024, false, false, '\u{2024}') => Some("Haansoft Dotum"),
+        // 맑은 고딕 Regular에서 빠진 한점 리더는 국민임대 안내문 8쪽의
+        // 한컴 Print에서 함초롬돋움의 288/1000em으로 전진한다. 이 공급은
+        // 맑은 고딕에만 적용한다. KoPub돋움체 Light의 한컴 Print는 한컴바탕을 쓴다.
+        ("Malgun Gothic", 2048, false, false, '\u{2024}') => Some("HCR Dotum"),
+        // 맑은 고딕 Regular에는 U+21B3가 없다. 76076의 독립 한컴 2020·2024
+        // Print는 모두 함초롬돋움의 화살표를 사용하고 970/1000em으로 전진한다.
+        ("Malgun Gothic", 2048, false, false, '\u{21B3}') => Some("HCR Dotum"),
+        // 기호 슬롯을 HY신명조 TTF로 지정한 독립2020 Print의 두 점은
+        // HBATANG이다. HFT 한양신명조의 전진은 해당 overlay가 보존한다.
+        ("HYSinMyeongJo-Medium", 1024, false, false, '\u{2024}' | '\u{2027}') => {
+            Some("Haansoft Batang")
+        }
+        // H2HDRM의 확인된 U+2024 결측과 독립 한컴2020 Print의 실제 공급자다.
+        // 음영/양각의 세 replay 모두 HBATANG을 사용하며 자연 전진은 기존
+        // 공급 프로그램의 hmtx를 소비한다. 다른 문자·weight는 추정하지 않는다.
+        ("HYHeadLine-Medium", 1024, false, false, '\u{2024}') => Some("Haansoft Batang"),
+        _ => None,
     }
 }
 
@@ -106,12 +372,26 @@ struct MetricSelection {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct MetricLookupDecision<'a> {
     pub(crate) requested_name: &'a str,
+    lookup_name: &'a str,
     pub(crate) alias_resolved_name: &'a str,
     pub(crate) alias_rule_id: Option<&'static str>,
     pub(crate) metric: &'static FontMetric,
     pub(crate) bold_fallback: bool,
     pub(crate) match_kind: MetricMatchKind,
     pub(crate) entry_index: usize,
+}
+
+impl<'a> MetricLookupDecision<'a> {
+    /// Only a generated projection has alias-rule provenance. Local family names
+    /// can select the same font's metric table under its English name.
+    pub(crate) fn projected_alias(&self) -> Option<(&'a str, &'a str, &'static str)> {
+        let rule_id = self.alias_rule_id?;
+        (self.lookup_name != self.alias_resolved_name).then_some((
+            self.lookup_name,
+            self.alias_resolved_name,
+            rule_id,
+        ))
+    }
 }
 
 /// Canonical font rule projection에서 metric alias와 W2 ruleId를 함께 해소한다.
@@ -122,7 +402,19 @@ fn resolve_projected_metric_alias(name: &str) -> (&str, Option<&'static str>) {
         // 같은 설치 글꼴의 내장 폭 표는 영문 family 이름으로 수록돼 있다.
         // YNCH05.TTF의 숫자 1은 530/1000em이며 한컴 PDF도 이 폭을 쓴다.
         None if name == "양재난초체M" => ("Yj NANCHO Medium", None),
+        // MT.TTF의 한국어 face와 영문 메트릭 이름은 같은 프로그램이다.
+        None if name == "문체부 바탕체" => ("MBatang", None),
         None => (name, None),
+    }
+}
+
+/// PostScript 이름의 굵기 접미사(`-Regular`/`-Medium`/`-Bold`)를 떼어 family 와 Bold 여부를 돌려준다.
+fn strip_postscript_weight_suffix(name: &str) -> Option<(&str, bool)> {
+    let (family, weight) = name.rsplit_once('-')?;
+    match weight {
+        "Regular" | "Medium" => Some((family, false)),
+        "Bold" => Some((family, true)),
+        _ => None,
     }
 }
 
@@ -209,6 +501,26 @@ fn metric_index() -> &'static HashMap<&'static str, [MetricSelection; 4]> {
     })
 }
 
+/// Only real table names participate. An ambiguous spelling or an exact alias keeps its own rules.
+fn unique_metric_family_spelling(name: &str) -> Option<&'static str> {
+    static FAMILIES: OnceLock<HashMap<String, Option<&'static str>>> = OnceLock::new();
+    let families = FAMILIES.get_or_init(|| {
+        let mut families = HashMap::new();
+        for &family in metric_index().keys() {
+            families
+                .entry(family.to_ascii_lowercase())
+                .and_modify(|choice| *choice = None)
+                .or_insert_with(|| {
+                    static_metric_alias(family)
+                        .is_none_or(|target| target == family)
+                        .then_some(family)
+                });
+        }
+        families
+    });
+    families.get(&name.to_ascii_lowercase()).copied().flatten()
+}
+
 pub fn find_metric(name: &str, bold: bool, italic: bool) -> Option<MetricMatch> {
     let decision = find_metric_decision(name, bold, italic)?;
     Some(MetricMatch {
@@ -217,16 +529,87 @@ pub fn find_metric(name: &str, bold: bool, italic: bool) -> Option<MetricMatch> 
     })
 }
 
+/// 이름 하나의 별칭·색인 해석. `bold`/`italic` 과 무관하다.
+#[derive(Clone, Copy)]
+struct MetricNameResolution {
+    /// 별칭이 요청 이름과 다르면 그 정적 이름.
+    alias: Option<&'static str>,
+    alias_rule_id: Option<&'static str>,
+    slots: Option<&'static [MetricSelection; 4]>,
+    unique_spelling: Option<&'static str>,
+}
+
+/// 글자마다 불리므로 최근 이름 몇 개의 해석을 보관한다. 결과는 이름만으로 정해진다.
+fn resolve_metric_name(name: &str) -> MetricNameResolution {
+    const RECENT: usize = 8;
+    thread_local! {
+        static RECENT_NAMES: std::cell::RefCell<Vec<(Box<str>, MetricNameResolution)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    RECENT_NAMES.with(|recent| {
+        let mut recent = recent.borrow_mut();
+        if let Some((_, resolution)) = recent.iter().find(|(cached, _)| **cached == *name) {
+            return *resolution;
+        }
+        let (alias_resolved_name, alias_rule_id) = resolve_projected_metric_alias(name);
+        let alias = static_metric_alias(name);
+        let slots = metric_index().get(alias_resolved_name);
+        let resolution = MetricNameResolution {
+            alias,
+            alias_rule_id,
+            slots,
+            unique_spelling: if slots.is_none() && alias.is_none() {
+                unique_metric_family_spelling(name)
+            } else {
+                None
+            },
+        };
+        if recent.len() >= RECENT {
+            recent.remove(0);
+        }
+        recent.push((name.into(), resolution));
+        resolution
+    })
+}
+
+/// `resolve_projected_metric_alias` 가 요청 이름 대신 돌려주는 정적 별칭.
+fn static_metric_alias(name: &str) -> Option<&'static str> {
+    match find_font_rule_layout_metric(name) {
+        Some(rule) => Some(rule.target_face_or_policy),
+        None if name == "양재난초체M" => Some("Yj NANCHO Medium"),
+        None if name == "문체부 바탕체" => Some("MBatang"),
+        None => None,
+    }
+}
+
 pub(crate) fn find_metric_decision<'a>(
     name: &'a str,
     bold: bool,
     italic: bool,
 ) -> Option<MetricLookupDecision<'a>> {
-    let (alias_resolved_name, alias_rule_id) = resolve_projected_metric_alias(name);
-    let slots = metric_index().get(alias_resolved_name)?;
+    let mut resolution = resolve_metric_name(name);
+    let mut lookup_name = name;
+    let mut bold = bold;
+    if resolution.slots.is_none() {
+        let exact_base = strip_postscript_weight_suffix(name)
+            .map(|(family, suffix_bold)| (family, suffix_bold, resolve_metric_name(family)))
+            .filter(|(_, _, base)| base.slots.is_some());
+        if let Some((family, suffix_bold, base)) = exact_base {
+            lookup_name = family;
+            resolution = base;
+            bold |= suffix_bold;
+        } else {
+            lookup_name = resolution.unique_spelling?;
+            resolution = resolve_metric_name(lookup_name);
+        }
+    }
+    let alias_resolved_name = resolution.alias.unwrap_or(lookup_name);
+    let alias_rule_id = resolution.alias_rule_id;
+    let slots = resolution.slots?;
     let selected = slots[metric_slot_index(bold, italic)];
     Some(MetricLookupDecision {
         requested_name: name,
+        lookup_name,
         alias_resolved_name,
         alias_rule_id,
         metric: selected.metric,
@@ -234,6 +617,78 @@ pub(crate) fn find_metric_decision<'a>(
         match_kind: selected.match_kind,
         entry_index: selected.entry_index,
     })
+}
+
+/// [#8079] 굵은 글자의 **조판 전진폭**을 줄 같은 family 의 보통(Regular) 표.
+///
+/// 한/글은 별도 Bold 면이 있는 TrueType 의 굵은 글자를 Bold 면으로 그리지만, 글자 원점은
+/// 보통 면의 전진폭으로 잡는다. 한컴 PDF 는 임베드 Bold `/W` 를 그대로 둔 채 TJ 조정으로
+/// 다음 글자를 당긴다 — 맑은 고딕 Bold 숫자 `/W` 579/1000 뒤 `29.000` = 보통 1128/2048(0.55em).
+/// `pdf/` 한컴 정본 205개 전수(TJ 안 글자의 `/W − 조정`)에서 굵은 맑은 고딕은 보통 폭 쪽이
+/// 26,893자, Bold 폭 쪽이 357자다. Arial Bold·Times New Roman Bold 도 Bold 폭 쪽은 0자다.
+///
+/// 같은 이름·같은 기울임의 보통 항목이 **정확히** 있을 때만 돌려준다. em 이 다르면 같은
+/// 격자로 비교할 근거가 없어 None. 글리프 선택·결측 판정은 이 표가 아니라 Bold 항목이 맡는다.
+pub(crate) fn regular_advance_metric(bold_metric: &FontMetric) -> Option<&'static FontMetric> {
+    if !bold_metric.bold {
+        return None;
+    }
+    let slots = metric_index().get(bold_metric.name)?;
+    let regular = slots[metric_slot_index(false, bold_metric.italic)];
+    (regular.match_kind == MetricMatchKind::Exact
+        && !regular.metric.bold
+        && regular.metric.italic == bold_metric.italic
+        && regular.metric.em_size == bold_metric.em_size)
+        .then_some(regular.metric)
+}
+
+/// 원본 프로그램에서 확인한 문자 폭은 표시 대체 글꼴의 완전한 표보다 우선한다.
+/// 부분 표의 미측정 문자·확인하지 않은 정체는 기존 색인 선택을 그대로 쓴다.
+pub(crate) fn find_metric_decision_for_character<'a>(
+    name: &'a str,
+    bold: bool,
+    italic: bool,
+    character: char,
+) -> Option<MetricLookupDecision<'a>> {
+    let mut decision = find_metric_decision(name, bold, italic)?;
+    // 부분 HFT 표에 새로 확인한 일반 glyph를 굵게·기울임의 공급 근거로
+    // 상속하지 않는다. 확인하지 않은 서식은 기존 표시 대체 조회가 폭을 소유한다.
+    if legacy_faces::is_metric_face(decision.metric.name)
+        && legacy_faces::rejects_regular_bar_style(decision.metric.name, bold, italic, character)
+    {
+        return None;
+    }
+    if character.is_whitespace() {
+        return Some(decision);
+    }
+    let Some((source_slot, source)) = hci_poppy::METRICS.iter().enumerate().find(|(_, source)| {
+        decision.alias_resolved_name == source.name
+            && bold == source.bold
+            && italic == source.italic
+            && source.get_width(character).is_some()
+    }) else {
+        return Some(decision);
+    };
+    static SOURCE_INDICES: OnceLock<Vec<Option<usize>>> = OnceLock::new();
+    let indices = SOURCE_INDICES.get_or_init(|| {
+        hci_poppy::METRICS
+            .iter()
+            .map(|source| {
+                FONT_METRICS
+                    .iter()
+                    .position(|entry| std::ptr::eq(entry, source))
+            })
+            .collect()
+    });
+    if let Some(index) = indices[source_slot] {
+        // 각 표가 가진 em을 함께 선택한다. em=1000의 폭을 em=2048 표에
+        // 정수 반올림해 섞지 않으며 가운뎃점 등 기존 독립 측정도 보존한다.
+        decision.metric = source;
+        decision.entry_index = index;
+        decision.match_kind = MetricMatchKind::Exact;
+        decision.bold_fallback = false;
+    }
+    Some(decision)
 }
 
 /// [#4709] 이 스타일의 글자폭 배치에 실제로 쓰인 내장 메트릭 face 이름.
@@ -249,11 +704,17 @@ pub fn layout_metric_face_name(font_family: &str, bold: bool, italic: bool) -> O
         .trim()
         .trim_matches('\'');
     // KoPub 은 kopub_char_width 전용 표가 find_metric 보다 앞선다 — face 자체가 정체.
-    let lower = primary.to_lowercase();
+    // `measure_char_width_embedded` 의 `KoPubFamily::from_primary` 와 같은 이름 판정
+    // (`KoPubWorld` 개정판도 구분하며 각 face의 전진폭은 해당 측정 표가 결정한다).
+    let lower = primary.to_lowercase().replace(' ', "");
     if primary.contains("KoPub돋움체")
-        || lower.contains("kopub dotum")
+        || primary.contains("KoPubWorld돋움체")
+        || lower.contains("kopubdotum")
+        || lower.contains("kopubworlddotum")
         || primary.contains("KoPub바탕체")
-        || lower.contains("kopub batang")
+        || primary.contains("KoPubWorld바탕체")
+        || lower.contains("kopubbatang")
+        || lower.contains("kopubworldbatang")
     {
         return Some(primary.to_string());
     }
@@ -296,10 +757,50 @@ fn legacy_find_metric(name: &str, bold: bool, italic: bool) -> Option<MetricMatc
 
 include!("font_metrics_generated.rs");
 include!("font_metrics_overlays.rs");
+include!("font_metrics_core14.rs");
 
-/// 기존 600-entry 물리 순서를 노출하는 논리 view.
+/// Published AFMs are independent of the historical 600-entry evidence ledger.
+pub(crate) fn core14_metric_source(metric: &FontMetric) -> Option<(&'static str, &'static str)> {
+    if !CORE14_FONT_METRICS
+        .iter()
+        .any(|entry| std::ptr::eq(entry, metric))
+    {
+        return None;
+    }
+    Some(match (metric.bold, metric.italic) {
+        (false, false) => (
+            "data/font-metrics/adobe-core14/Helvetica.afm",
+            "CORE14_0_RANGES",
+        ),
+        (true, false) => (
+            "data/font-metrics/adobe-core14/Helvetica-Bold.afm",
+            "CORE14_1_RANGES",
+        ),
+        (false, true) => (
+            "data/font-metrics/adobe-core14/Helvetica-Oblique.afm",
+            "CORE14_2_RANGES",
+        ),
+        (true, true) => (
+            "data/font-metrics/adobe-core14/Helvetica-BoldOblique.afm",
+            "CORE14_3_RANGES",
+        ),
+    })
+}
+
+/// Actual SFNT table measurements, separate from the historical rule ledger.
+pub(crate) fn nimbus_roman_metric_source(metric: &FontMetric) -> Option<&'static str> {
+    if !metric.name.starts_with("Nimbus") {
+        return None;
+    }
+    nimbus_roman::METRICS
+        .iter()
+        .any(|entry| std::ptr::eq(entry, metric))
+        .then_some("data/font-metrics/nimbus-roman/source.json")
+}
+
+/// 기존 600-entry 물리 순서를 보존하고 독립 AFM 메트릭을 뒤에 연결한다.
 ///
-/// generated 595개 뒤에 measured overlay 5개를 연결하며 정렬·dedupe하지 않는다.
+/// generated 595개와 measured overlay 5개를 정렬·dedupe하지 않는다.
 struct FontMetrics;
 
 static FONT_METRICS: FontMetrics = FontMetrics;
@@ -309,6 +810,12 @@ impl FontMetrics {
         GENERATED_FONT_METRICS
             .iter()
             .chain(MEASURED_FONT_METRIC_OVERLAYS.iter())
+            .chain(CORE14_FONT_METRICS.iter())
+            .chain(han_santteut::METRICS.iter())
+            .chain(legacy_faces::METRICS.iter())
+            .chain(hci_poppy::METRICS.iter())
+            .chain(hci_tulip::METRICS.iter())
+            .chain(nimbus_roman::METRICS.iter())
     }
 }
 
@@ -588,6 +1095,35 @@ mod tests {
                     }
                 }
             }
+        }
+        for (name, table) in [
+            ("양재난초체M", "Yj NANCHO Medium"),
+            ("문체부 바탕체", "MBatang"),
+        ] {
+            let decision = find_metric_decision(name, false, false).unwrap();
+            assert_eq!(decision.requested_name, name);
+            assert_eq!(decision.alias_resolved_name, table);
+            assert!(decision.projected_alias().is_none());
+        }
+        // Only an unambiguous table spelling can supply a case-insensitive match.
+        for (name, expected) in [
+            ("dejavu sans", Some("DejaVu Sans")),
+            ("DEJAVU SANS", Some("DejaVu Sans")),
+            ("pretendard", Some("Pretendard")),
+            (
+                "D2Codingligature Nerd Font",
+                Some("D2Codingligature Nerd Font"),
+            ),
+            (
+                "D2CodingLigature Nerd Font",
+                Some("D2CodingLigature Nerd Font"),
+            ),
+            ("d2codingligature nerd font", None),
+        ] {
+            assert_eq!(
+                find_metric(name, false, false).map(|m| m.metric.name),
+                expected
+            );
         }
     }
 }

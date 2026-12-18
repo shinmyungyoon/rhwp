@@ -7,10 +7,67 @@ use super::super::helpers::{
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::Control;
-use crate::model::paragraph::Paragraph;
+use crate::model::paragraph::{LineSeg, Paragraph};
 use crate::renderer::render_tree::TextRunNode;
 
-/// 화면에서는 여러 글자로 보이지만 모델에서는 marker 한 글자인 필드 런의 캐럿 경계다.
+/// 선택 영역이 문단 끝을 넘을 때 글자 끝에 더 칠하는 문단 부호 폭(px, 2.5pt).
+/// 한컴 12.30 Mac에서 10pt·20pt 글자 모두 2.5pt로 같아 글자 크기와 무관한 상수로 둔다.
+const PARAGRAPH_MARK_SELECTION_WIDTH: f64 = 2.5 * 96.0 / 72.0;
+
+/// 셀 경로의 머리말·꼬리말 마디. 글상자처럼 셀 0 하나이고 `cell_para_idx`가 머리말·꼬리말 문단이다.
+pub(crate) fn header_footer_step(
+    control: &Control,
+    step: usize,
+    cell_idx: usize,
+    cell_para_idx: usize,
+) -> Result<&Paragraph, HwpError> {
+    if cell_idx != 0 {
+        return Err(HwpError::RenderError(format!(
+            "경로[{}]: 머리말·꼬리말의 cell_index는 0이어야 합니다 ({})",
+            step, cell_idx
+        )));
+    }
+    let paragraphs = control.header_footer_paragraphs().ok_or_else(|| {
+        HwpError::RenderError(format!("경로[{}]: 머리말·꼬리말이 아닙니다", step))
+    })?;
+    paragraphs.get(cell_para_idx).ok_or_else(|| {
+        HwpError::RenderError(format!(
+            "경로[{}]: 머리말·꼬리말 문단 {} 범위 초과 (총 {}개)",
+            step,
+            cell_para_idx,
+            paragraphs.len()
+        ))
+    })
+}
+
+/// 셀 경로의 표 마디. 셀 65534는 그 표의 캡션이다(본문 셀 번호 API·가변 경로 해석기와 같은 꼴).
+fn table_step_paragraphs(
+    table: &crate::model::table::Table,
+    step: usize,
+    cell_idx: usize,
+) -> Result<&[Paragraph], HwpError> {
+    if cell_idx == crate::document_core::TABLE_CAPTION_CELL_SENTINEL {
+        return table
+            .caption
+            .as_ref()
+            .map(|caption| caption.paragraphs.as_slice())
+            .ok_or_else(|| HwpError::RenderError(format!("경로[{}]: 표에 캡션이 없습니다", step)));
+    }
+    table
+        .cells
+        .get(cell_idx)
+        .map(|cell| cell.paragraphs.as_slice())
+        .ok_or_else(|| {
+            HwpError::RenderError(format!(
+                "경로[{}]: 셀 {} 범위 초과 (총 {}개)",
+                step,
+                cell_idx,
+                table.cells.len()
+            ))
+        })
+}
+
+/// 글자겹침과 확장 필드는 화면 글자 수와 무관하게 모델의 캐럿 한 칸을 차지한다.
 ///
 /// `compute_char_positions(run.text)`는 raw marker의 가상 글리프 폭을 반환하므로,
 /// field display 런은 레이아웃이 확정한 bbox 끝을 모델 한 글자의 끝으로 쓴다.
@@ -21,7 +78,7 @@ fn cursor_positions_for_render_run(run: &TextRunNode, bbox_width: f64) -> Vec<f6
             run.text.chars().next(),
             Some('\u{0015}' | '\u{0016}' | '\u{0017}' | '\u{2007}')
         );
-    if is_expanded_field_marker {
+    if (run.char_overlap.is_some() && !run.text.is_empty()) || is_expanded_field_marker {
         vec![0.0, bbox_width]
     } else {
         run.replay_positions_for(&run.text).into_owned()
@@ -29,8 +86,7 @@ fn cursor_positions_for_render_run(run: &TextRunNode, bbox_width: f64) -> Vec<f6
 }
 
 fn is_caret_logical_inline_control(ctrl: &Control) -> bool {
-    is_treat_as_char_object_control(ctrl)
-        || matches!(ctrl, Control::Footnote(_) | Control::Endnote(_))
+    ctrl.is_logical_inline()
 }
 
 fn control_only_caret_utf16_to_char_idx(para: &Paragraph, caret_utf16: u32) -> usize {
@@ -597,7 +653,28 @@ impl DocumentCore {
     }
 
     /// JSON 문자열에서 CellPathEntry 배열을 파싱한다.
+    ///
+    /// 셀 문단을 가리키는 경로이므로 모든 단계에 `controlIndex`·`cellIndex`·`cellParaIndex`가
+    /// 필요하다.
     pub(crate) fn parse_cell_path(path_json: &str) -> Result<Vec<(usize, usize, usize)>, HwpError> {
+        Self::parse_path_entries(path_json, false)
+    }
+
+    /// 표 자체를 가리키는 경로를 파싱한다 (`getTableDimensionsByPath` 등).
+    ///
+    /// 마지막 단계는 표 컨트롤만 정하므로 `controlIndex`만 필수다. 그 단계의
+    /// `cellIndex`·`cellParaIndex`는 어떤 칸도 고르지 않아 생략할 수 있고, 주어져도 쓰지
+    /// 않는다(생략하면 0). 앞 단계는 바깥 칸 문단을 지나야 하므로 세 필드가 모두 필요하다.
+    pub fn parse_table_path(path_json: &str) -> Result<Vec<(usize, usize, usize)>, HwpError> {
+        Self::parse_path_entries(path_json, true)
+    }
+
+    fn parse_path_entries(
+        path_json: &str,
+        last_step_is_table: bool,
+    ) -> Result<Vec<(usize, usize, usize)>, HwpError> {
+        use super::super::helpers::{json_usize, json_usize_opt};
+
         // 경량 JSON 파서: [{"controlIndex":N,"cellIndex":N,"cellParaIndex":N}, ...]
         let trimmed = path_json.trim();
         if !trimmed.starts_with('[') || !trimmed.ends_with(']') {
@@ -610,8 +687,8 @@ impl DocumentCore {
             return Ok(Vec::new());
         }
 
-        let mut entries = Vec::new();
         // 중괄호 기준으로 각 엔트리 분리
+        let mut entry_strs = Vec::new();
         let mut depth = 0;
         let mut start = 0;
         for (i, ch) in inner.char_indices() {
@@ -625,15 +702,29 @@ impl DocumentCore {
                 '}' => {
                     depth -= 1;
                     if depth == 0 {
-                        let entry_str = &inner[start..=i];
-                        let ci = super::super::helpers::json_usize(entry_str, "controlIndex")?;
-                        let cei = super::super::helpers::json_usize(entry_str, "cellIndex")?;
-                        let cpi = super::super::helpers::json_usize(entry_str, "cellParaIndex")?;
-                        entries.push((ci, cei, cpi));
+                        entry_strs.push(&inner[start..=i]);
                     }
                 }
                 _ => {}
             }
+        }
+
+        let last = entry_strs.len().saturating_sub(1);
+        let mut entries = Vec::with_capacity(entry_strs.len());
+        for (i, entry_str) in entry_strs.into_iter().enumerate() {
+            let ci = json_usize(entry_str, "controlIndex")?;
+            let (cei, cpi) = if last_step_is_table && i == last {
+                (
+                    json_usize_opt(entry_str, "cellIndex")?.unwrap_or(0),
+                    json_usize_opt(entry_str, "cellParaIndex")?.unwrap_or(0),
+                )
+            } else {
+                (
+                    json_usize(entry_str, "cellIndex")?,
+                    json_usize(entry_str, "cellParaIndex")?,
+                )
+            };
+            entries.push((ci, cei, cpi));
         }
         Ok(entries)
     }
@@ -682,42 +773,19 @@ impl DocumentCore {
             // 중간 항목: Table 또는 Shape(글상자)
             match ctrl {
                 Control::Table(table) => {
-                    let cell = table.cells.get(cell_idx).ok_or_else(|| {
-                        HwpError::RenderError(format!(
-                            "경로[{}]: 셀 {} 범위 초과 (총 {}개)",
-                            i,
-                            cell_idx,
-                            table.cells.len()
-                        ))
-                    })?;
-                    para = cell.paragraphs.get(cell_para_idx).ok_or_else(|| {
+                    let paragraphs = table_step_paragraphs(table, i, cell_idx)?;
+                    para = paragraphs.get(cell_para_idx).ok_or_else(|| {
                         HwpError::RenderError(format!(
                             "경로[{}]: 셀문단 {} 범위 초과 (총 {}개)",
                             i,
                             cell_para_idx,
-                            cell.paragraphs.len()
+                            paragraphs.len()
                         ))
                     })?;
                 }
                 Control::Shape(shape) => {
-                    // 글상자 (Shape with text_box) 의 안 paragraphs 로 traverse
-                    use crate::model::shape::ShapeObject;
-                    let inner_paras = match shape.as_ref() {
-                        ShapeObject::Rectangle(r) => {
-                            r.drawing.text_box.as_ref().map(|tb| &tb.paragraphs)
-                        }
-                        ShapeObject::Ellipse(e) => {
-                            e.drawing.text_box.as_ref().map(|tb| &tb.paragraphs)
-                        }
-                        ShapeObject::Polygon(p) => {
-                            p.drawing.text_box.as_ref().map(|tb| &tb.paragraphs)
-                        }
-                        ShapeObject::Arc(a) => a.drawing.text_box.as_ref().map(|tb| &tb.paragraphs),
-                        ShapeObject::Curve(c) => {
-                            c.drawing.text_box.as_ref().map(|tb| &tb.paragraphs)
-                        }
-                        _ => None,
-                    };
+                    let inner_paras = super::super::helpers::get_textbox_at(shape, cell_idx)
+                        .map(|textbox| &textbox.paragraphs);
                     let inner = inner_paras.ok_or_else(|| {
                         HwpError::RenderError(format!(
                             "경로[{}]: controls[{}] Shape 에 텍스트박스가 없습니다",
@@ -754,6 +822,9 @@ impl DocumentCore {
                             caption.paragraphs.len()
                         ))
                     })?;
+                }
+                Control::Header(_) | Control::Footer(_) => {
+                    para = header_footer_step(ctrl, i, cell_idx, cell_para_idx)?;
                 }
                 _ => {
                     return Err(HwpError::RenderError(format!(
@@ -812,36 +883,24 @@ impl DocumentCore {
         for (i, &(ctrl_idx, cell_idx, cell_para_idx)) in path.iter().enumerate() {
             let next_para = match para.controls.get(ctrl_idx) {
                 Some(Control::Table(table)) => {
-                    let cell = table.cells.get(cell_idx).ok_or_else(|| {
-                        HwpError::RenderError(format!(
-                            "경로[{}]: 셀 {} 범위 초과 (총 {}개)",
-                            i,
-                            cell_idx,
-                            table.cells.len()
-                        ))
-                    })?;
-                    cell.paragraphs.get(cell_para_idx).ok_or_else(|| {
+                    let paragraphs = table_step_paragraphs(table, i, cell_idx)?;
+                    paragraphs.get(cell_para_idx).ok_or_else(|| {
                         HwpError::RenderError(format!(
                             "경로[{}]: 셀문단 {} 범위 초과 (총 {}개)",
                             i,
                             cell_para_idx,
-                            cell.paragraphs.len()
+                            paragraphs.len()
                         ))
                     })?
                 }
                 Some(Control::Shape(shape)) => {
-                    if cell_idx != 0 {
-                        return Err(HwpError::RenderError(format!(
-                            "경로[{}]: 글상자의 cell_index는 0이어야 합니다 ({})",
-                            i, cell_idx
-                        )));
-                    }
-                    let text_box = get_textbox_from_shape(shape).ok_or_else(|| {
-                        HwpError::RenderError(format!(
-                            "경로[{}]: controls[{}]가 텍스트 글상자가 아닙니다",
-                            i, ctrl_idx
-                        ))
-                    })?;
+                    let text_box = super::super::helpers::get_textbox_at(shape, cell_idx)
+                        .ok_or_else(|| {
+                            HwpError::RenderError(format!(
+                                "경로[{}]: controls[{}]가 텍스트 글상자가 아닙니다",
+                                i, ctrl_idx
+                            ))
+                        })?;
                     text_box.paragraphs.get(cell_para_idx).ok_or_else(|| {
                         HwpError::RenderError(format!(
                             "경로[{}]: 글상자문단 {} 범위 초과 (총 {}개)",
@@ -872,6 +931,9 @@ impl DocumentCore {
                             caption.paragraphs.len()
                         ))
                     })?
+                }
+                Some(ctrl @ (Control::Header(_) | Control::Footer(_))) => {
+                    header_footer_step(ctrl, i, cell_idx, cell_para_idx)?
                 }
                 _ => {
                     return Err(HwpError::RenderError(format!(
@@ -935,21 +997,19 @@ impl DocumentCore {
         // 중간 경로 탐색 (마지막 엔트리 제외)
         for (i, &(ctrl_idx, cell_idx, cell_para_idx)) in path[..path.len() - 1].iter().enumerate() {
             let next_para = match para.controls.get(ctrl_idx) {
-                Some(Control::Table(table)) => {
-                    let cell = table.cells.get(cell_idx).ok_or_else(|| {
-                        HwpError::RenderError(format!("경로[{}]: 셀 {} 범위 초과", i, cell_idx))
-                    })?;
-                    cell.paragraphs.get(cell_para_idx).ok_or_else(|| {
+                Some(Control::Table(table)) => table_step_paragraphs(table, i, cell_idx)?
+                    .get(cell_para_idx)
+                    .ok_or_else(|| {
                         HwpError::RenderError(format!(
                             "경로[{}]: 셀문단 {} 범위 초과",
                             i, cell_para_idx
                         ))
-                    })?
-                }
+                    })?,
                 Some(Control::Shape(shape)) => {
-                    let text_box = get_textbox_from_shape(shape).ok_or_else(|| {
-                        HwpError::RenderError(format!("경로[{}]: 글상자가 아닙니다", i))
-                    })?;
+                    let text_box = super::super::helpers::get_textbox_at(shape, cell_idx)
+                        .ok_or_else(|| {
+                            HwpError::RenderError(format!("경로[{}]: 글상자가 아닙니다", i))
+                        })?;
                     text_box.paragraphs.get(cell_para_idx).ok_or_else(|| {
                         HwpError::RenderError(format!(
                             "경로[{}]: 글상자문단 {} 범위 초과",
@@ -977,6 +1037,9 @@ impl DocumentCore {
                         ))
                     })?
                 }
+                Some(ctrl @ (Control::Header(_) | Control::Footer(_))) => {
+                    header_footer_step(ctrl, i, cell_idx, cell_para_idx)?
+                }
                 _ => {
                     return Err(HwpError::RenderError(format!(
                         "경로[{}]: controls[{}]가 표/글상자/그림 캡션이 아닙니다",
@@ -991,14 +1054,10 @@ impl DocumentCore {
         let last = path.last().unwrap();
         match para.controls.get(last.0) {
             Some(Control::Table(table)) => {
-                let cell = table
-                    .cells
-                    .get(last.1)
-                    .ok_or_else(|| HwpError::RenderError(format!("셀 {} 범위 초과", last.1)))?;
-                Ok(cell.paragraphs.len())
+                Ok(table_step_paragraphs(table, path.len() - 1, last.1)?.len())
             }
             Some(Control::Shape(shape)) => {
-                let text_box = get_textbox_from_shape(shape)
+                let text_box = super::super::helpers::get_textbox_at(shape, last.1)
                     .ok_or_else(|| HwpError::RenderError("글상자가 아닙니다".to_string()))?;
                 Ok(text_box.paragraphs.len())
             }
@@ -1015,6 +1074,9 @@ impl DocumentCore {
                     .ok_or_else(|| HwpError::RenderError("그림에 캡션이 없습니다".to_string()))?;
                 Ok(caption.paragraphs.len())
             }
+            Some(ctrl @ (Control::Header(_) | Control::Footer(_))) if last.1 == 0 => Ok(ctrl
+                .header_footer_paragraphs()
+                .map_or(0, |paragraphs| paragraphs.len())),
             _ => Err(HwpError::RenderError(format!(
                 "controls[{}]가 표/글상자/그림 캡션이 아닙니다",
                 last.0
@@ -1126,7 +1188,7 @@ impl DocumentCore {
                 );
                 // 번호/글머리표 TextRun (char_start: None)은 건너뛴다
                 if let (true, Some(cs)) = (matches, tr.char_start) {
-                    let cc = tr.text.chars().count();
+                    let cc = tr.logical_char_count();
                     // 이 run이 목표 줄의 char_range에 겹치는지 확인
                     if cs < char_range.1 && cs + cc > char_range.0 {
                         let positions = cursor_positions_for_render_run(tr, node.bbox.width);
@@ -1511,7 +1573,7 @@ impl DocumentCore {
 
         // 글상자인 경우: 문단 간 이동만, 셀 이동 없이 경계에서 본문 탈출
         if let Some(Control::Shape(shape)) = table_para.controls.get(ci) {
-            if let Some(text_box) = get_textbox_from_shape(shape) {
+            if let Some(text_box) = super::super::helpers::get_textbox_at(shape, cei) {
                 // 오버플로우 타겟: 소스의 오버플로우 문단 수 사용
                 // 오버플로우 소스: 렌더 문단 수(overflow_start)만 사용
                 let effective_para_count = self
@@ -1521,7 +1583,7 @@ impl DocumentCore {
 
                 if delta > 0 && cpi + 1 < effective_para_count {
                     let next_cpi = cpi + 1;
-                    let cell_ctx = Some((ppi, ci, 0, next_cpi));
+                    let cell_ctx = Some((ppi, ci, cei, next_cpi));
                     let next_para = self.resolve_paragraph(sec, next_cpi, cell_ctx)?;
                     let range = Self::get_line_char_range(next_para, 0);
                     let offset = self
@@ -1531,7 +1593,7 @@ impl DocumentCore {
                 }
                 if delta < 0 && cpi > 0 {
                     let prev_cpi = cpi - 1;
-                    let cell_ctx = Some((ppi, ci, 0, prev_cpi));
+                    let cell_ctx = Some((ppi, ci, cei, prev_cpi));
                     let prev_para = self.resolve_paragraph(sec, prev_cpi, cell_ctx)?;
                     let last_line = if prev_para.line_segs.is_empty() {
                         0
@@ -1863,55 +1925,81 @@ impl DocumentCore {
             }
         }
 
+        // 본문 캐럿과 선택 줄의 시작이 같은 인라인 개체의 논리 칸을 사용한다.
+        fn body_cursor_control_index(
+            node: &RenderNode,
+            section: usize,
+            paragraph: usize,
+            source: &Paragraph,
+        ) -> Option<usize> {
+            match &node.node_type {
+                RenderNodeType::Equation(eq)
+                    if eq.cell_index.is_none()
+                        && eq.section_index == Some(section)
+                        && eq.para_index == Some(paragraph) =>
+                {
+                    eq.control_index
+                }
+                RenderNodeType::FormObject(form)
+                    if form.cell_location.is_none()
+                        && form.section_index == section
+                        && form.para_index == paragraph
+                        && source
+                            .controls
+                            .get(form.control_index)
+                            .is_some_and(Control::is_treat_as_char_object) =>
+                {
+                    Some(form.control_index)
+                }
+                _ => None,
+            }
+        }
+
         fn find_body_cursor(
             node: &RenderNode,
             sec: usize,
             para: usize,
-            render_para: Option<&Paragraph>,
+            render_para: &Paragraph,
             offset: usize,
             page: u32,
             bias: CursorBias,
         ) -> Option<CursorHit> {
-            let control_positions = render_para
-                .map(find_logical_control_positions)
-                .unwrap_or_default();
+            let control_positions = find_logical_control_positions(render_para);
 
             fn visit(
                 node: &RenderNode,
                 sec: usize,
                 para: usize,
+                render_para: &Paragraph,
                 control_positions: &[usize],
                 offset: usize,
                 page: u32,
                 bias: CursorBias,
                 best: &mut Option<(u8, CursorHit)>,
             ) {
-                if let RenderNodeType::Equation(ref eq) = node.node_type {
-                    if eq.section_index == Some(sec)
-                        && eq.para_index == Some(para)
-                        && eq.cell_index.is_none()
-                    {
-                        if let Some(ci) = eq.control_index {
-                            if let Some(pos) = control_positions.get(ci).copied() {
-                                if offset == pos || offset == pos + 1 {
-                                    let x = if offset == pos {
-                                        node.bbox.x
-                                    } else {
-                                        node.bbox.x + node.bbox.width
-                                    };
-                                    update_best_cursor(
-                                        best,
-                                        0,
-                                        CursorHit {
-                                            page,
-                                            x,
-                                            y: node.bbox.y,
-                                            h: node.bbox.height.max(10.0),
-                                        },
-                                    );
-                                }
-                            }
-                        }
+                if let Some(&pos) = body_cursor_control_index(node, sec, para, render_para)
+                    .and_then(|index| control_positions.get(index))
+                {
+                    if offset == pos || offset == pos + 1 {
+                        let x = if offset == pos {
+                            node.bbox.x
+                        } else {
+                            node.bbox.x + node.bbox.width
+                        };
+                        update_best_cursor(
+                            best,
+                            if matches!(node.node_type, RenderNodeType::FormObject(_)) {
+                                cursor_score(offset, pos, 1, bias)
+                            } else {
+                                0
+                            },
+                            CursorHit {
+                                page,
+                                x,
+                                y: node.bbox.y,
+                                h: node.bbox.height.max(10.0),
+                            },
+                        );
                     }
                 }
 
@@ -1923,7 +2011,7 @@ impl DocumentCore {
                             && tr.cell_context.is_none(),
                         tr.char_start,
                     ) {
-                        let cc = tr.text.chars().count();
+                        let cc = tr.logical_char_count();
                         if offset >= cs && offset <= cs + cc {
                             let pos = cursor_positions_for_render_run(tr, node.bbox.width);
                             let lo = offset - cs;
@@ -1952,6 +2040,7 @@ impl DocumentCore {
                         child,
                         sec,
                         para,
+                        render_para,
                         control_positions,
                         offset,
                         page,
@@ -1966,6 +2055,7 @@ impl DocumentCore {
                 node,
                 sec,
                 para,
+                render_para,
                 &control_positions,
                 offset,
                 page,
@@ -1977,21 +2067,83 @@ impl DocumentCore {
 
         fn find_cell_cursor(
             node: &RenderNode,
+            section: usize,
             target: SelectionCellTarget<'_>,
             cpi: usize,
+            render_para: &Paragraph,
             offset: usize,
             page: u32,
             bias: CursorBias,
         ) -> Option<CursorHit> {
             fn visit(
                 node: &RenderNode,
+                section: usize,
                 target: SelectionCellTarget<'_>,
                 cpi: usize,
+                render_para: &Paragraph,
+                control_positions: &[usize],
+                line_context: Option<&crate::renderer::layout::CellContext>,
                 offset: usize,
                 page: u32,
                 bias: CursorBias,
                 best: &mut Option<(u8, CursorHit)>,
             ) {
+                // 양식은 평면 주소만 가지므로 같은 실제 글줄의 전체 셀 경로로 소유를 확인한다.
+                let line_context = if matches!(node.node_type, RenderNodeType::TextLine(_)) {
+                    node.children.iter().find_map(|child| {
+                        if let RenderNodeType::TextRun(run) = &child.node_type {
+                            run.cell_context.as_ref()
+                        } else {
+                            None
+                        }
+                    })
+                } else {
+                    line_context
+                };
+                if let RenderNodeType::FormObject(form) = &node.node_type {
+                    let matches_cell = line_context.is_some_and(|ctx| match target {
+                        SelectionCellTarget::Flat {
+                            parent_para_idx,
+                            control_idx,
+                            cell_idx,
+                        } => {
+                            flat_cell_ctx_matches(ctx, parent_para_idx, control_idx, cell_idx, cpi)
+                        }
+                        SelectionCellTarget::Path {
+                            parent_para_idx,
+                            path,
+                        } => path_cell_ctx_matches(ctx, parent_para_idx, path, cpi),
+                    });
+                    if matches_cell
+                        && form.section_index == section
+                        && form.para_index == cpi
+                        && form.cell_location.is_some()
+                        && render_para
+                            .controls
+                            .get(form.control_index)
+                            .is_some_and(Control::is_treat_as_char_object)
+                    {
+                        if let Some(position) = control_positions.get(form.control_index).copied() {
+                            if offset == position || offset == position + 1 {
+                                update_best_cursor(
+                                    best,
+                                    cursor_score(offset, position, 1, bias),
+                                    CursorHit {
+                                        page,
+                                        x: node.bbox.x
+                                            + if offset == position {
+                                                0.0
+                                            } else {
+                                                node.bbox.width
+                                            },
+                                        y: node.bbox.y,
+                                        h: node.bbox.height.max(10.0),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
                 if let RenderNodeType::TextRun(ref tr) = node.node_type {
                     let matches_cell = tr.cell_context.as_ref().is_some_and(|ctx| match target {
                         SelectionCellTarget::Flat {
@@ -2008,7 +2160,7 @@ impl DocumentCore {
                     });
                     // 번호/글머리표 TextRun (char_start: None)은 건너뛴다
                     if let (true, Some(cs)) = (matches_cell, tr.char_start) {
-                        let cc = tr.text.chars().count();
+                        let cc = tr.logical_char_count();
                         if offset >= cs && offset <= cs + cc {
                             let pos = cursor_positions_for_render_run(tr, node.bbox.width);
                             let lo = offset - cs;
@@ -2021,7 +2173,9 @@ impl DocumentCore {
                             };
                             update_best_cursor(
                                 best,
-                                cursor_score(offset, cs, cc, bias),
+                                cursor_score(offset, cs, cc, bias)
+                                    + if tr.text.is_empty() && render_para.controls.iter().any(|control|
+                                        matches!(control, Control::Form(form) if form.common.treat_as_char)) { 3 } else { 0 },
                                 CursorHit {
                                     page,
                                     x: node.bbox.x + xr,
@@ -2033,12 +2187,37 @@ impl DocumentCore {
                     }
                 }
                 for child in &node.children {
-                    visit(child, target, cpi, offset, page, bias, best);
+                    visit(
+                        child,
+                        section,
+                        target,
+                        cpi,
+                        render_para,
+                        control_positions,
+                        line_context,
+                        offset,
+                        page,
+                        bias,
+                        best,
+                    );
                 }
             }
 
             let mut best = None;
-            visit(node, target, cpi, offset, page, bias, &mut best);
+            let control_positions = find_logical_control_positions(render_para);
+            visit(
+                node,
+                section,
+                target,
+                cpi,
+                render_para,
+                &control_positions,
+                None,
+                offset,
+                page,
+                bias,
+                &mut best,
+            );
             best.map(|(_, hit)| hit)
         }
 
@@ -2075,6 +2254,113 @@ impl DocumentCore {
             }
 
             visit(node, sec, para, line_idx, page)
+        }
+
+        fn collect_rendered_line_starts(
+            node: &RenderNode,
+            sec: usize,
+            para: usize,
+            render_para: &Paragraph,
+            target: Option<SelectionCellTarget<'_>>,
+            control_positions: &[usize],
+            starts: &mut Vec<usize>,
+        ) {
+            // 본문 선택에 머리말·꼬리말·주석·캡션의 같은 문단 번호를 섞지 않는다.
+            if matches!(
+                node.node_type,
+                RenderNodeType::Header
+                    | RenderNodeType::Footer
+                    | RenderNodeType::MasterPage
+                    | RenderNodeType::FootnoteArea
+            ) {
+                return;
+            }
+            if let RenderNodeType::TextLine(line) = &node.node_type {
+                if line.caption_owner.is_some() {
+                    return;
+                }
+                let owns_run = |run: &TextRunNode| {
+                    run.section_index == Some(sec)
+                        && match target {
+                            None => run.cell_context.is_none() && run.para_index == Some(para),
+                            Some(SelectionCellTarget::Flat {
+                                parent_para_idx,
+                                control_idx,
+                                cell_idx,
+                            }) => run.cell_context.as_ref().is_some_and(|ctx| {
+                                flat_cell_ctx_matches(
+                                    ctx,
+                                    parent_para_idx,
+                                    control_idx,
+                                    cell_idx,
+                                    para,
+                                )
+                            }),
+                            Some(SelectionCellTarget::Path {
+                                parent_para_idx,
+                                path,
+                            }) => run.cell_context.as_ref().is_some_and(|ctx| {
+                                path_cell_ctx_matches(ctx, parent_para_idx, path, para)
+                            }),
+                        }
+                };
+                // 셀 양식의 평면 주소는 같은 줄의 TextRun에 기록된 전체 셀 경로로 확인한다.
+                let cell_line_owned = target.is_some() && node.children.iter().any(|child| {
+                    matches!(&child.node_type, RenderNodeType::TextRun(run) if owns_run(run))
+                });
+                let control_start = node
+                    .children
+                    .iter()
+                    .filter_map(|child| {
+                        let index = if target.is_none() {
+                            body_cursor_control_index(child, sec, para, render_para)?
+                        } else {
+                            let RenderNodeType::FormObject(form) = &child.node_type else {
+                                return None;
+                            };
+                            (cell_line_owned
+                                && form.cell_location.is_some()
+                                && form.section_index == sec
+                                && form.para_index == para
+                                && render_para
+                                    .controls
+                                    .get(form.control_index)
+                                    .is_some_and(Control::is_treat_as_char_object))
+                            .then_some(form.control_index)?
+                        };
+                        control_positions.get(index).copied()
+                    })
+                    .min();
+                let start = node
+                    .children
+                    .iter()
+                    .filter_map(|child| {
+                        let RenderNodeType::TextRun(run) = &child.node_type else {
+                            return None;
+                        };
+                        (owns_run(run) && (!run.text.is_empty() || control_start.is_none()))
+                            .then_some(run.char_start)
+                            .flatten()
+                    })
+                    .min()
+                    .into_iter()
+                    .chain(control_start)
+                    .min();
+                if let Some(start) = start {
+                    starts.push(start);
+                }
+            }
+            for child in &node.children {
+                collect_rendered_line_starts(
+                    child,
+                    sec,
+                    para,
+                    render_para,
+                    target,
+                    control_positions,
+                    starts,
+                );
+            }
         }
 
         // ── 후보 페이지별 렌더 트리 캐시 ──
@@ -2133,7 +2419,12 @@ impl DocumentCore {
 
         // 주요 페이지 트리 미리 빌드
         for &pn in &page_nums {
-            tree_cache.push((pn, selection_tree(pn)?));
+            let mut tree = selection_tree(pn)?;
+            // 본문 칸이다. 같은 문단·컨트롤 번호의 머리말·꼬리말 표 칸을 잡지 않는다.
+            if cell_target.is_some() {
+                tree.root.remove_page_areas();
+            }
+            tree_cache.push((pn, tree));
         }
 
         // 한 line segment의 양 cursor는 반드시 같은 page tree에서 찾는다. split paragraph의
@@ -2142,17 +2433,27 @@ impl DocumentCore {
         let find_cursor_in_tree = |tree: &crate::renderer::render_tree::PageRenderTree,
                                    page: u32,
                                    para_idx: usize,
+                                   render_para: &Paragraph,
                                    offset: usize,
                                    bias: CursorBias|
          -> Option<CursorHit> {
             if let Some(target) = cell_target {
-                find_cell_cursor(&tree.root, target, para_idx, offset, page, bias)
+                find_cell_cursor(
+                    &tree.root,
+                    section_idx,
+                    target,
+                    para_idx,
+                    render_para,
+                    offset,
+                    page,
+                    bias,
+                )
             } else {
                 find_body_cursor(
                     &tree.root,
                     section_idx,
                     para_idx,
-                    self.get_render_paragraph_ref(section_idx, para_idx).ok(),
+                    render_para,
                     offset,
                     page,
                     bias,
@@ -2235,7 +2536,9 @@ impl DocumentCore {
             } else {
                 char_count
             };
-            if sel_start >= sel_end {
+            // 문단 끝을 넘어가는 선택은 글자가 없어도(빈 문단, 문단 끝에서 시작) 문단 부호를 칠한다.
+            let paragraph_mark_selected = para_idx < end_para_idx;
+            if sel_start > sel_end || (sel_start == sel_end && !paragraph_mark_selected) {
                 continue;
             }
 
@@ -2250,11 +2553,59 @@ impl DocumentCore {
                 }
             }
 
+            // 편집한 HWPX는 저장 줄을 생략할 수 있다. 캐럿과 같은 렌더 트리의
+            // 실제 TextLine 소유·글자 경계만 사용하며 좌표로 줄을 추정하지 않는다.
+            let mut rendered_starts = Vec::new();
+            // 저장 줄 없이 가져온 문단에는 재조판용 합성 줄만 남을 수 있다(#9139).
+            // 이 경우 화면의 자동 줄바꿈은 실제로 그려진 TextLine에서 읽는다.
+            let only_generated_lines = para
+                .line_segs
+                .iter()
+                .all(|line| line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0);
+            if only_generated_lines
+                || para.controls.iter().any(
+                    |control| matches!(control, Control::Form(form) if form.common.treat_as_char),
+                )
+            {
+                let control_positions = find_logical_control_positions(para);
+                for (_, tree) in &tree_cache {
+                    collect_rendered_line_starts(
+                        &tree.root,
+                        section_idx,
+                        para_idx,
+                        para,
+                        cell_target,
+                        &control_positions,
+                        &mut rendered_starts,
+                    );
+                }
+                rendered_starts.sort_unstable();
+                rendered_starts.dedup();
+            }
+            let line_count = if rendered_starts.is_empty() {
+                line_count
+            } else {
+                rendered_starts.len()
+            };
+
             for line_idx in 0..line_count {
-                let (line_char_start, line_char_end) = Self::get_line_char_range(para, line_idx);
+                let (line_char_start, line_char_end) = if rendered_starts.is_empty() {
+                    Self::get_line_char_range(para, line_idx)
+                } else {
+                    (
+                        rendered_starts[line_idx],
+                        rendered_starts
+                            .get(line_idx + 1)
+                            .copied()
+                            .unwrap_or(char_count),
+                    )
+                };
                 let range_start = sel_start.max(line_char_start);
                 let range_end = sel_end.min(line_char_end);
-                if range_start >= range_end {
+                // 문단 부호가 선 마지막 줄: 한컴처럼 글자 끝에 부호 폭만 더 칠한다.
+                let ends_at_paragraph_mark = paragraph_mark_selected && line_idx + 1 == line_count;
+                if range_start > range_end || (range_start == range_end && !ends_at_paragraph_mark)
+                {
                     continue;
                 }
                 expected_segments += 1;
@@ -2263,38 +2614,51 @@ impl DocumentCore {
                     if last_segment_page.is_some_and(|last| *pn < last) {
                         return None;
                     }
-                    let left_hit =
-                        find_cursor_in_tree(tree, *pn, para_idx, range_start, CursorBias::Leading);
+                    let left_hit = find_cursor_in_tree(
+                        tree,
+                        *pn,
+                        para_idx,
+                        para,
+                        range_start,
+                        CursorBias::Leading,
+                    );
                     // range_end가 줄바꿈 등 비렌더링 문자 위치이면 같은 page tree에서 한 칸
                     // 앞으로 재시도한다. body line-end fallback도 같은 page로 제한한다.
-                    let right_hit =
-                        find_cursor_in_tree(tree, *pn, para_idx, range_end, CursorBias::Trailing)
-                            .or_else(|| {
-                                if range_end > range_start {
-                                    find_cursor_in_tree(
-                                        tree,
-                                        *pn,
-                                        para_idx,
-                                        range_end - 1,
-                                        CursorBias::Trailing,
-                                    )
-                                } else {
-                                    None
-                                }
-                            })
-                            .or_else(|| {
-                                if cell_target.is_none() {
-                                    find_body_line_end_cursor(
-                                        &tree.root,
-                                        section_idx,
-                                        para_idx,
-                                        line_idx,
-                                        *pn,
-                                    )
-                                } else {
-                                    None
-                                }
-                            });
+                    let right_hit = find_cursor_in_tree(
+                        tree,
+                        *pn,
+                        para_idx,
+                        para,
+                        range_end,
+                        CursorBias::Trailing,
+                    )
+                    .or_else(|| {
+                        if range_end > range_start {
+                            find_cursor_in_tree(
+                                tree,
+                                *pn,
+                                para_idx,
+                                para,
+                                range_end - 1,
+                                CursorBias::Trailing,
+                            )
+                        } else {
+                            None
+                        }
+                    })
+                    .or_else(|| {
+                        if cell_target.is_none() {
+                            find_body_line_end_cursor(
+                                &tree.root,
+                                section_idx,
+                                para_idx,
+                                line_idx,
+                                *pn,
+                            )
+                        } else {
+                            None
+                        }
+                    });
                     left_hit.zip(right_hit)
                 });
 
@@ -2304,10 +2668,16 @@ impl DocumentCore {
                     let partial_start = range_start > line_char_start;
 
                     let selection_continues = cell_target.is_none()
+                        && !ends_at_paragraph_mark
                         && ((range_end < sel_end) ||
                         (para_idx < end_para_idx && range_end == sel_end) ||
                         // 같은 문단 내 강제 줄바꿈: 줄 끝까지 선택되고 다음 줄 시작이 sel_end이면 확장
                         (range_end == sel_end && range_end >= line_char_end && line_idx + 1 < line_count));
+                    let mark_width = if ends_at_paragraph_mark {
+                        PARAGRAPH_MARK_SELECTION_WIDTH
+                    } else {
+                        0.0
+                    };
 
                     let (area_left, area_right) = if cell_target.is_none() {
                         find_column_area(rh.page, rh.x)
@@ -2326,9 +2696,9 @@ impl DocumentCore {
                     let width = if selection_continues {
                         (area_right - rect_x).max(0.0)
                     } else if !partial_start && cell_target.is_none() {
-                        (rh.x - rect_x).max(0.0)
+                        (rh.x + mark_width - rect_x).max(0.0)
                     } else {
-                        (rh.x - lh.x).abs()
+                        (rh.x - lh.x).abs() + mark_width
                     };
 
                     if width > 0.01 {

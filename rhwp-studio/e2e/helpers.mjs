@@ -10,12 +10,18 @@
  *   node e2e/text-flow.test.mjs --mode=headless  # headless Chrome
  */
 import path from 'path';
+import {isDeferredRegressionInput} from '../../scripts/lib/regression-document-scope.mjs';
 import pixelmatch from 'pixelmatch';
 import puppeteer from 'puppeteer-core';
-import { existsSync, readdirSync } from 'fs';
+import { existsSync, readFileSync, readdirSync } from 'fs';
 import os from 'os';
 import { PNG } from 'pngjs';
 import { TestReporter } from './report-generator.mjs';
+import { observeWasmArtifact } from './wasm-artifact-check.mjs';
+
+const DEFERRED_DOCUMENTS = new Set(readFileSync(
+  new URL('../../tests/fixtures/deferred_document_regressions.txt', import.meta.url), 'utf8',
+).trim().split(/\r?\n/u));
 
 const MAX_INK_MASK_MATCH_EDGES = 5_000_000;
 const CHROME_CDP = process.env.CHROME_CDP || 'http://172.21.192.1:19222';
@@ -88,6 +94,9 @@ function sampleFetchPath(filename) {
   const parts = value.split('/');
   if (parts.some(part => !part || part === '.' || part === '..')) {
     throw new Error(`샘플 파일명이 /samples 밖으로 벗어날 수 있음: ${filename}`);
+  }
+  if (DEFERRED_DOCUMENTS.has(parts.at(-1))) {
+    throw new Error(`별도 PR에서 회귀를 다시 추가할 문서입니다: ${filename}`);
   }
   return `/samples/${parts.map(encodeURIComponent).join('/')}`;
 }
@@ -178,7 +187,14 @@ export async function closeBrowser(browser) {
     }
     browser.disconnect();
   } else {
+    const child = browser.process?.();
     await browser.close();
+    // 종료된 검증 브라우저의 updater/crashpad가 상속한 stdio 때문에
+    // Puppeteer 로그 수집기가 Node를 계속 붙잡지 않도록 자체 파이프만 닫는다.
+    if (child && (child.exitCode !== null || child.signalCode !== null)) {
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    }
   }
 }
 
@@ -189,6 +205,16 @@ const CANVAS_SELECTOR = '#scroll-container canvas';
 
 /** Vite dev server에서 앱을 로드하고 WASM 초기화 완료 대기 */
 export async function loadApp(page, search = '') {
+  const artifact = await observeWasmArtifact(page);
+  try {
+    await loadAppUnchecked(page, search);
+    await artifact.finish();
+  } finally {
+    await artifact.stop();
+  }
+}
+
+async function loadAppUnchecked(page, search) {
   await page.goto(`${VITE_URL}${search}`, { waitUntil: 'domcontentloaded', timeout: 30000 });
   const appReady = page.waitForFunction(() => !!window.__wasm && !!window.__canvasView, {
     timeout: 60000,
@@ -232,6 +258,9 @@ export async function createNewDocument(page) {
 
 /** HWP 파일을 fetch하여 문서 로드 + 캔버스 대기 */
 export async function loadHwpFile(page, filename) {
+  if (isDeferredRegressionInput(filename)) {
+    throw new Error(`별도 PR에서 재등록할 회귀 입력입니다: ${filename}`);
+  }
   const fetchPath = sampleFetchPath(filename);
   const result = await page.evaluate(async ({ fname, url }) => {
     const startedAt = performance.now();
@@ -392,6 +421,42 @@ export function cropPngBuffer(buffer, { x = 0, y = 0, width, height }) {
     source.data.copy(cropped.data, targetStart, sourceStart, sourceStart + cropWidth * 4);
   }
   return PNG.sync.write(cropped);
+}
+
+// Keep the largest contiguous bands of residual ink so a failing page can be
+// inspected at document coordinates. Count only endpoints left by the matcher.
+function unmatchedInkBands(width, expected, actual, matchedActual, matchedExpected) {
+  const rows = new Map();
+  function count(indices, matches, field) {
+    for (let i = 0; i < indices.length; i++) {
+      if (matches[i] >= 0) continue;
+      const x = indices[i] % width;
+      const y = Math.floor(indices[i] / width);
+      const row = rows.get(y) ?? { top: y, bottom: y, left: x, right: x, expectedOnly: 0, actualOnly: 0 };
+      row.left = Math.min(row.left, x);
+      row.right = Math.max(row.right, x);
+      row[field]++;
+      rows.set(y, row);
+    }
+  }
+  count(expected, matchedActual, 'expectedOnly');
+  count(actual, matchedExpected, 'actualOnly');
+
+  const bands = [];
+  for (const row of [...rows.values()].sort((a, b) => a.top - b.top)) {
+    const last = bands.at(-1);
+    if (!last || row.top !== last.bottom + 1) {
+      bands.push(row);
+    } else {
+      last.bottom = row.bottom;
+      last.left = Math.min(last.left, row.left);
+      last.right = Math.max(last.right, row.right);
+      last.expectedOnly += row.expectedOnly;
+      last.actualOnly += row.actualOnly;
+    }
+  }
+  return bands.sort((a, b) => (b.expectedOnly + b.actualOnly) - (a.expectedOnly + a.actualOnly)
+    || a.top - b.top).slice(0, 8);
 }
 
 /** 두 PNG 버퍼를 exact/tolerant/raster-mask 기준으로 비교한다 */
@@ -733,6 +798,9 @@ export async function comparePngBuffers(expectedBuffer, actualBuffer, {
     inkMaskDiffPixels,
     inkMaskDiffRatio: rawInkMaskDiffRatio,
     rawInkMaskDiffPixels: inkMaskDiffPixels,
+    unmatchedInkBands: inkMaskDiffPixels > 0
+      ? unmatchedInkBands(width, expectedOnlyInk, actualOnlyInk, matchedActualByExpected, matchedExpectedByActual)
+      : [],
     rawInkMaskDiffRatio,
     nonInkDiffPixels,
     nonInkDiffRatio: rawNonInkDiffRatio,

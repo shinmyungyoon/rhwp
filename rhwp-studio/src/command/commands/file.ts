@@ -1,3 +1,4 @@
+import { RecoveryCipher } from '../../recovery/recovery-crypto';
 import type { CommandDef, CommandServices } from '../types';
 import {
   buildHtmlExportFile,
@@ -11,9 +12,11 @@ import { showConfirm } from '@/ui/confirm-dialog';
 import { showHwpSavePasswordDialog } from '@/ui/hwp-password-dialog';
 import { showUnsavedChangesDialog } from '@/ui/unsaved-changes-dialog';
 import { showHmlSaveFormatDialog } from '@/ui/hml-save-format-dialog';
+import { showPdfSaveFormatDialog } from '@/ui/pdf-save-format-dialog';
 import {
   fileNameForFormat,
   markConvertedHmlSaveHandle,
+  markConvertedPdfSaveHandle,
   requiresSaveFormatChoice,
   resolveSaveTarget,
   type SaveFormat,
@@ -41,7 +44,6 @@ import {
   pdfPrintTitle,
   printProgressText,
   printReadyText,
-  type PrintIntent,
   type PrintPage,
 } from '@/command/print-pages';
 import {
@@ -60,11 +62,13 @@ import {
   type FileSystemWindowLike,
 } from '@/command/file-system-access';
 import { openDocumentViaPicker } from '../file-open-picker';
+import { composePrintMemos, createPrintMemoOptions, type PrintMemoOptions } from '@/command/print-memo';
 import { PdfPrintDialog } from '@/ui/pdf-print-dialog';
 import { userSettings } from '@/core/user-settings';
 import { showToast } from '@/ui/toast';
 import { addRecentDoc, clearRecentDocs, listRecentDocs, removeRecentDoc } from '@/recent/recent-store';
 import { openRecentEntry } from '@/recent/recent-open';
+import { isDesktopFormat } from '@/desktop/desktop-host';
 
 import { t } from '../../i18n/index.ts';
 /**
@@ -72,7 +76,12 @@ import { t } from '../../i18n/index.ts';
  * 문서를 로드한다. `file:open` 커맨드와 "최근 문서" 메타-only 항목 재열기가 공유한다.
  */
 async function openFileViaPicker(services: CommandServices): Promise<void> {
+  if (services.desktopFiles) {
+    await services.desktopFiles.request('open');
+    return;
+  }
   await openDocumentViaPicker({
+    pdfImportEnabled: services.wasm.hasPdfImportCapability?.() === true,
     canReplace: () => confirmSaveBeforeReplacingDocument(services),
     windowLike: window as FileSystemWindowLike,
     findFileInput: () => document.getElementById('file-input') as HTMLInputElement | null,
@@ -113,7 +122,7 @@ function saveBaseNameFor(fileName: string, format: SaveFormat): string {
   return fileNameForFormat(fileName, format).replace(/\.(hwp|hwpx|hml)$/i, '');
 }
 
-function flushDeferredPaginationBeforeExplicitOutput(
+export function flushDeferredPaginationBeforeExplicitOutput(
   services: CommandServices,
   reason: string,
 ): void {
@@ -127,6 +136,7 @@ function flushDeferredPaginationBeforeExplicitOutput(
 
 async function chooseSaveAsFormat(services: CommandServices): Promise<SaveFormat | null> {
   const sourceFormat = services.wasm.getSourceFormat();
+  if (sourceFormat === 'pdf') return showPdfSaveFormatDialog();
   if (sourceFormat !== 'hml') return sourceFormat === 'hwpx' ? 'hwpx' : 'hwp';
   const context = getHmlSaveContext(services);
   return showHmlSaveFormatDialog(
@@ -212,6 +222,13 @@ async function tryFileSystemSave(
   }
 }
 
+function publishSaveProtection(services: CommandServices, protectedFile: boolean,
+  cipher: RecoveryCipher | null, generation: number): void {
+  if (services.wasm.documentGeneration !== generation) throw new Error('DOCUMENT_CHANGED_DURING_SAVE');
+  if (protectedFile !== Boolean(cipher)) throw new Error('RECOVERY_PROTECTION_NOT_READY');
+  services.wasm.setRecoveryCipher?.(cipher);
+}
+
 function completeHandleSave(
   services: CommandServices,
   sourceFormat: string,
@@ -219,8 +236,12 @@ function completeHandleSave(
   result: SaveDocumentResult,
   reason: 'save' | 'save-as',
   passwordProtected = false,
+  cipher: RecoveryCipher | null = null,
+  generation = services.wasm.documentGeneration,
 ): void {
+  publishSaveProtection(services, passwordProtected, cipher, generation);
   if (sourceFormat === 'hml') markConvertedHmlSaveHandle(result.handle);
+  if (sourceFormat === 'pdf') markConvertedPdfSaveHandle(result.handle);
   services.wasm.currentFileHandle = result.handle;
   services.wasm.fileName = result.fileName;
   void addRecentDoc({
@@ -307,16 +328,27 @@ async function promptSaveAsOptions(
 
 async function saveAsFormat(services: CommandServices, format: SaveFormat): Promise<void> {
   let password: string | null = null;
+  let recoveryCipher: RecoveryCipher | null = null;
+  const generation = services.wasm.documentGeneration;
   try {
     const sourceFormat = services.wasm.getSourceFormat();
     const options = await promptSaveAsOptions(services, format);
     if (options === null) return;
     password = options.password;
+    if (services.desktopFiles && password === null && isDesktopFormat(format)
+      && isDesktopFormat(sourceFormat) && !services.wasm.requiresPasswordForSave) {
+      if (services.wasm.documentGeneration !== generation) throw new Error('DOCUMENT_CHANGED_DURING_SAVE');
+      await services.desktopFiles.request('saveAs', format, options.fileName);
+      return;
+    }
 
     flushDeferredPaginationBeforeExplicitOutput(services, 'save-as');
     const saveName = options.fileName;
+    recoveryCipher = password !== null ? await RecoveryCipher.create(password) : null;
+    if (services.wasm.documentGeneration !== generation) throw new Error('DOCUMENT_CHANGED_DURING_SAVE');
     const payload = createSavePayload(services, format, password ?? undefined);
-    const originalHandle = sourceFormat === 'hml' ? services.wasm.currentFileHandle : null;
+    const originalHandle = sourceFormat === 'hml' || sourceFormat === 'pdf'
+      ? services.wasm.currentFileHandle : null;
     const result = await persistWithContentLoss(
       payload.contentLoss,
       () => tryFileSystemSave(
@@ -334,7 +366,7 @@ async function saveAsFormat(services: CommandServices, format: SaveFormat): Prom
         format,
         saveResult as SaveDocumentResult,
         'save-as',
-        password !== null,
+        password !== null, recoveryCipher, generation,
       ),
       showExportContentLoss,
     );
@@ -348,6 +380,7 @@ async function saveAsFormat(services: CommandServices, format: SaveFormat): Prom
       payload.contentLoss,
       () => downloadBlob(payload.blob, downloadName),
       () => {
+        publishSaveProtection(services, password !== null, recoveryCipher, generation);
         // download 시작이 실패하면 현재 backing copy의 보호 의도를 유지한다 (#5986).
         services.wasm.fileName = downloadName;
         void addRecentDoc({
@@ -364,6 +397,7 @@ async function saveAsFormat(services: CommandServices, format: SaveFormat): Prom
   } catch (error) {
     reportSaveError('file:save-as', error);
   } finally {
+    if (services.wasm.recoveryCipher !== recoveryCipher) recoveryCipher?.dispose();
     password = '';
   }
 }
@@ -378,7 +412,13 @@ export type SaveCurrentDocumentResult = 'saved' | 'cancelled' | 'failed' | 'unsu
 
 export async function saveCurrentDocument(services: CommandServices): Promise<SaveCurrentDocumentResult> {
   let password: string | null = null;
+  let recoveryCipher: RecoveryCipher | null = null;
+  const generation = services.wasm.documentGeneration;
   try {
+    if (services.desktopFiles && isDesktopFormat(services.wasm.getSourceFormat()) && !services.wasm.requiresPasswordForSave) {
+      const result = await services.desktopFiles.request('save');
+      return result === 'completed' ? 'failed' : result;
+    }
     flushDeferredPaginationBeforeExplicitOutput(services, 'save');
     const sourceFormat = services.wasm.getSourceFormat();
     let target = resolveSaveTarget(
@@ -402,6 +442,8 @@ export async function saveCurrentDocument(services: CommandServices): Promise<Sa
       password = await showHwpSavePasswordDialog(fileNameForFormat(services.wasm.fileName, passwordFormat));
       if (password === null) return 'cancelled';
     }
+    recoveryCipher = password !== null ? await RecoveryCipher.create(password) : null;
+    if (services.wasm.documentGeneration !== generation) throw new Error('DOCUMENT_CHANGED_DURING_SAVE');
     const payload = createSavePayload(services, target.format, password ?? undefined);
     const result = await persistWithContentLoss(
       payload.contentLoss,
@@ -420,7 +462,7 @@ export async function saveCurrentDocument(services: CommandServices): Promise<Sa
         target.format,
         saveResult as SaveDocumentResult,
         'save',
-        password !== null,
+        password !== null, recoveryCipher, generation,
       ),
       showExportContentLoss,
     );
@@ -434,6 +476,7 @@ export async function saveCurrentDocument(services: CommandServices): Promise<Sa
       payload.contentLoss,
       () => downloadBlob(payload.blob, downloadName),
       () => {
+        publishSaveProtection(services, password !== null, recoveryCipher, generation);
         services.wasm.requiresPasswordForSave = password !== null;
         services.documentState.markClean('save');
       },
@@ -444,6 +487,7 @@ export async function saveCurrentDocument(services: CommandServices): Promise<Sa
     reportSaveError('file:save', error);
     return 'failed';
   } finally {
+    if (services.wasm.recoveryCipher !== recoveryCipher) recoveryCipher?.dispose();
     password = '';
   }
 }
@@ -497,6 +541,7 @@ function setupPrintDocument(
   fileName: string,
   printPages: PrintPage[],
   previewWindow: Window | null = null,
+  updateMemos?: (options: PrintMemoOptions) => PrintPage[],
 ): void {
   doc.documentElement.lang = 'ko';
 
@@ -515,7 +560,7 @@ function setupPrintDocument(
   doc.body.replaceChildren();
   doc.body.className = previewWindow ? 'rhwp-print-preview' : '';
   if (previewWindow) {
-    appendPrintPreviewBar(doc, previewWindow, fileName, printPages.length);
+    appendPrintPreviewBar(doc, previewWindow, fileName, printPages.length, updateMemos);
   }
   for (const printPage of printPages) {
     appendSvgPage(doc, doc.body, printPage);
@@ -527,6 +572,7 @@ function appendPrintPreviewBar(
   printWindow: Window,
   fileName: string,
   pageCount: number,
+  updateMemos?: (options: PrintMemoOptions) => PrintPage[],
 ): void {
   const bar = doc.createElement('div');
   bar.className = 'print-preview-bar';
@@ -551,6 +597,33 @@ function appendPrintPreviewBar(
   title.textContent = t('command.file.title.text', { p1: fileName, p2: pageCount });
 
   bar.append(printButton, closeButton, title);
+  if (updateMemos) {
+    const options = createPrintMemoOptions(doc);
+    const disclosure = doc.createElement('details');
+    const summary = doc.createElement('summary');
+    summary.textContent = t('dialog.memo.printOptions');
+    disclosure.append(summary, options.fieldset);
+    const feedback = doc.createElement('span');
+    feedback.setAttribute('role', 'status');
+    options.fieldset.addEventListener('change', () => {
+      try {
+        const pages = updateMemos(options.value());
+        const replacement = doc.createDocumentFragment();
+        for (const page of pages) appendSvgPage(doc, replacement, page);
+        doc.querySelector('style')?.remove();
+        appendPrintStyle(doc, pages);
+        doc.body.querySelectorAll(':scope > .page').forEach(page => page.remove());
+        doc.body.append(replacement);
+        title.textContent = t('command.file.title.text', { p1: fileName, p2: pages.length });
+        feedback.textContent = '';
+        printButton.disabled = false;
+      } catch (error) {
+        feedback.textContent = String(error);
+        printButton.disabled = true;
+      }
+    });
+    bar.append(disclosure, feedback);
+  }
   doc.body.appendChild(bar);
 }
 
@@ -573,25 +646,31 @@ function setPrintPreviewLoading(
   if (loadingMessage) loadingMessage.textContent = message;
 }
 
-async function preparePrintPages(
-  services: CommandServices,
-  intent: PrintIntent,
-  onProgress: (currentPage: number, pageCount: number) => void,
-): Promise<PrintPage[]> {
+function capturePrintSource(services: CommandServices, captureMemos: boolean) {
   const wasm = services.wasm;
-  // Capture a portable pagination consistently; restore Canvas before yielding.
-  const pages = wasm.withPortableMetrics(() => Array.from({ length: wasm.pageCount }, (_, i) => ({
-    svg: wasm.renderPageSvgWithProfile(i, 'print'), info: wasm.getPageInfo(i),
+  // 기준 글자와 본문은 같은 portable print 쪽 배치에서 읽는다.
+  return wasm.withPrintJobContext(() => wasm.withPortableMetrics(() => ({
+    pages: Array.from({ length: wasm.pageCount }, (_, i) => ({
+      svg: wasm.renderPageSvgWithProfile(i, 'print'),
+      info: wasm.getPageInfo(i),
+    })),
+    memos: captureMemos ? wasm.getMemos().map(memo => ({ memo, rect: wasm.getMemoTarget(memo)?.rect ?? null })) : [],
   })));
-  const pageCount = pages.length;
-  const printPages: PrintPage[] = [];
-  for (let i = 0; i < pageCount; i++) {
-    onProgress(i + 1, pageCount);
-    const { svg, info: pageInfo } = pages[i];
-    printPages.push(createPrintPage(svg, pageInfo, i));
+}
+
+function makePrintPages(source: ReturnType<typeof capturePrintSource>, options: PrintMemoOptions): PrintPage[] {
+  return composePrintMemos(source.pages, source.memos, options)
+    .map(({ svg, info }, index) => createPrintPage(svg, info, index));
+}
+
+async function reportPreparedPages(
+  pages: PrintPage[], onProgress: (current: number, total: number) => void,
+): Promise<PrintPage[]> {
+  for (let i = 0; i < pages.length; i++) {
+    onProgress(i + 1, pages.length);
     if (i % 5 === 0) await new Promise(resolve => setTimeout(resolve, 0));
   }
-  return printPages;
+  return pages;
 }
 
 let printJobActive = false;
@@ -623,7 +702,7 @@ async function runPdfPrint(services: CommandServices): Promise<void> {
     if (pageCount === 0) return;
 
     const showGuidance = userSettings.getShowPdfPrintGuidance();
-    dialog = new PdfPrintDialog(pageCount, showGuidance);
+    dialog = new PdfPrintDialog(pageCount, showGuidance, wasm.getMemos().length > 0);
     dialogVisible = true;
     const decision = await dialog.showAsync();
     if (!decision.confirmed) return;
@@ -641,9 +720,10 @@ async function runPdfPrint(services: CommandServices): Promise<void> {
     await waitForHostPaint();
 
     surface = await createPrintSurface();
-    const printPages = await preparePrintPages(services, 'pdf', (current, total) => {
+    const source = capturePrintSource(services, decision.memos.include);
+    const printPages = await reportPreparedPages(makePrintPages(source, decision.memos), (current, total) => {
       if (statusEl) statusEl.textContent = printProgressText('pdf', current, total);
-      dialog?.updateProgress(current);
+      dialog?.updateProgress(Math.min(current, source.pages.length));
     });
 
     setupPrintDocument(surface.document, wasm.fileName, printPages);
@@ -707,13 +787,15 @@ async function runPrintPreview(services: CommandServices): Promise<void> {
     if (!surface) return;
     setPrintPreviewLoading(surface, initialProgress);
 
-    const printPages = await preparePrintPages(services, 'print', (current, total) => {
+    const source = capturePrintSource(services, true);
+    const updateMemos = (options: PrintMemoOptions) => makePrintPages(source, options);
+    const printPages = await reportPreparedPages(updateMemos({ include: false, list: false }), (current, total) => {
       const progressText = printProgressText('print', current, total);
       if (statusEl) statusEl.textContent = progressText;
       if (surface) setPrintPreviewLoading(surface, progressText);
     });
-
-    setupPrintDocument(surface.document, wasm.fileName, printPages, surface.window);
+    setupPrintDocument(surface.document, wasm.fileName, printPages, surface.window,
+      source.memos.length ? updateMemos : undefined);
     await waitForPrintSurfaceReady(surface);
     if (statusEl) statusEl.textContent = printReadyText('print');
     keepPreviewOpen = true;

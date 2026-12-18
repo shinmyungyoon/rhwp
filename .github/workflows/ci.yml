@@ -5,7 +5,7 @@ on:
     tags: ['v*']
   pull_request:
     branches: [main, devel]
-    types: [opened, reopened, synchronize]
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
     paths-ignore:
       # samples는 required Build & Test를 발행해야 하므로 preflight에서
       # 신규 reference-only와 기존 자료 변경을 구분한다.
@@ -13,7 +13,19 @@ on:
       - 'assets/edge/**'
       - 'assets/logo/**'
       - 'assets/screenshots/**'
-      - '*.md'
+      # #8267: root instruction documents must reach the fast-pass preflight.
+      - 'CHANGELOG.md'
+      - 'CHANGELOG_EN.md'
+      - 'CONTRIBUTING.md'
+      - 'CONVENTIONS.md'
+      - 'GEMINI.md'
+      - 'QWEN.md'
+      - 'README.md'
+      - 'README_EN.md'
+      - 'ROADMAP.md'
+      - 'SECURITY.md'
+      - 'THIRD_PARTY.md'
+      - 'THIRD_PARTY_LICENSES.md'
       - 'LICENSE'
       - '.github/ISSUE_TEMPLATE/**'
       - '.github/FUNDING.yml'
@@ -29,6 +41,11 @@ on:
         required: true
         default: false
         type: boolean
+      native_host_package:
+        description: Build and exercise all three native host packages at this commit.
+        required: false
+        default: false
+        type: boolean
 
 env:
   CARGO_TERM_COLOR: always
@@ -36,11 +53,12 @@ env:
 # [Task #1192 F] 같은 PR 에 새 push 가 오면 진행 중 run 을 취소해 중복 실행 제거.
 # Branch push에서는 검증 CI를 시작하지 않는다. tag/manual 실행은 명시 실행이다.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   trusted_postmerge_reuse:
+    if: ${{ github.event.pull_request.draft != true }}
     uses: ./.github/workflows/trusted-postmerge-ci-reuse.yml
     permissions:
       actions: read
@@ -66,8 +84,11 @@ jobs:
       pull-requests: read
       statuses: read
     outputs:
-      fast_pass: ${{ needs.trusted_postmerge_reuse.outputs.reuse == 'true' && 'true' || steps.finalize.outputs.fast_pass || 'false' }}
-      reason: ${{ needs.trusted_postmerge_reuse.outputs.reuse == 'true' && needs.trusted_postmerge_reuse.outputs.reason || steps.finalize.outputs.reason || 'preflight-unavailable' }}
+      fast_pass: ${{ (needs.trusted_postmerge_reuse.outputs.reuse == 'true' || steps.release-regression-evidence.outputs.source_run_id != '') && 'true' || steps.finalize.outputs.fast_pass || 'false' }}
+      reason: ${{ steps.release-regression-evidence.outputs.source_run_id != '' && 'release-regression-evidence' || needs.trusted_postmerge_reuse.outputs.reuse == 'true' && needs.trusted_postmerge_reuse.outputs.reason || steps.finalize.outputs.reason || 'preflight-unavailable' }}
+      release_regression_run_id: ${{ steps.release-regression-evidence.outputs.source_run_id || '' }}
+      release_regression_attempt: ${{ steps.release-regression-evidence.outputs.source_attempt || '' }}
+      release_regression_tree: ${{ steps.release-regression-evidence.outputs.source_tree || '' }}
       candidate_sha: ${{ steps.finalize.outputs.candidate_sha || '' }}
       postmerge_reuse: ${{ needs.trusted_postmerge_reuse.outputs.reuse || 'false' }}
       postmerge_source_run_id: ${{ needs.trusted_postmerge_reuse.outputs.source_run_id || '' }}
@@ -77,9 +98,11 @@ jobs:
       # codeql.yml이 같은 trusted-base 판정으로 소비한다. 모든 기본값은 full lane이다.
       rust_required: ${{ steps.impact.outputs.rust_required || 'true' }}
       frontend_mode: ${{ steps.impact.outputs.frontend_mode || 'package' }}
+      frontend_canvas_required: ${{ steps.impact.outputs.frontend_canvas_required || 'true' }}
       render_required: ${{ steps.impact.outputs.render_required || 'true' }}
       native_skia_required: ${{ steps.impact.outputs.native_skia_required || 'true' }}
-      codeql_languages: ${{ steps.impact.outputs.codeql_languages || 'javascript-typescript,python,rust' }}
+      native_skia_reuse_run_id: ${{ steps.native-skia-tag-evidence.outputs.source_run_id || '' }}
+      codeql_languages: ${{ steps.impact.outputs.codeql_languages || 'javascript-typescript,python,rust,actions' }}
       classification_status: ${{ steps.impact.outputs.classification_status || 'full' }}
       classifier_version: ${{ steps.impact.outputs.classifier_version || 'unavailable' }}
       impact_reason: ${{ steps.impact.outputs.reason || 'fail-closed:impact-unavailable' }}
@@ -106,12 +129,12 @@ jobs:
           case "${GITHUB_EVENT_NAME}:${GITHUB_REF}" in
             pull_request:*)
               cargo_profile='release-test'
-              timeout_minutes='30'
+              timeout_minutes='60'
               reason='pull-request-regression'
               ;;
             push:refs/heads/devel)
               cargo_profile='release-test'
-              timeout_minutes='30'
+              timeout_minutes='60'
               reason='devel-regression'
               ;;
             push:refs/heads/main)
@@ -127,7 +150,7 @@ jobs:
                   ;;
                 false|'')
                   cargo_profile='release-test'
-                  timeout_minutes='30'
+                  timeout_minutes='60'
                   reason='manual-regression'
                   ;;
                 *)
@@ -186,6 +209,16 @@ jobs:
 
             function isAllowedReviewPath(file) {
               const filename = file.filename;
+              if (file.previous_filename && (
+                !file.previous_filename.startsWith('mydocs/')
+                || renderContractPaths.has(file.previous_filename)
+              )) {
+                return false;
+              }
+              if (filename === 'AGENTS.md' || filename === 'CLAUDE.md') {
+                return !file.previous_filename
+                  && (file.status === 'added' || file.status === 'modified');
+              }
               if (filename.startsWith('mydocs/') && !renderContractPaths.has(filename)) {
                 return true;
               }
@@ -243,6 +276,7 @@ jobs:
               return filename.startsWith('.github/workflows/')
                 || filename.startsWith('.github/actions/')
                 || filename === 'scripts/ci-impact-classifier.cjs'
+                || filename === 'scripts/frontend-canvas-gates.mjs'
                 || filename === 'scripts/ci-impact-policy.cjs'
                 || filename === 'scripts/verify_review_only_merge_resolution.py';
             }
@@ -280,7 +314,7 @@ jobs:
                   const fields = new Map(entries);
                   if (entries.length !== fields.size || entries.some(([key, value]) => !key || !value)) return false;
                   const expectedFields = [
-                    'v', 'cv', 'mode', 'rfp', 'wf', 'rust', 'fe', 'render', 'skia', 'ql', 'b',
+                    'v', 'cv', 'mode', 'rfp', 'wf', 'rust', 'fe', 'fc', 'render', 'skia', 'ql', 'b',
                   ];
                   const target = String(latest.target_url || '').match(/\/actions\/runs\/(\d+)$/);
                   if (
@@ -288,7 +322,7 @@ jobs:
                     && latest.creator?.login === 'github-actions[bot]'
                     && fields.size === expectedFields.length
                     && expectedFields.every((field) => fields.has(field))
-                    && fields.get('v') === '6'
+                    && fields.get('v') === '9'
                     && fields.get('rfp') === '1'
                     && fields.get('b') === pr.base.sha
                     && target
@@ -388,6 +422,14 @@ jobs:
                 pull_number: pr.number,
                 per_page: 100,
               });
+              // REST 목록은 최대 3,000개이므로 전체 변경 수와 맞을 때만 좁게 판정한다.
+              const expectedPrFileCount = pr.changed_files;
+              if (!Number.isSafeInteger(expectedPrFileCount)
+                || expectedPrFileCount < 0
+                || prFiles.length !== expectedPrFileCount) {
+                setResult(false, 'pull-file-list-incomplete');
+                return;
+              }
               const hasCiExecutionSurfaceChange = prFiles.some((file) => (
                 isCiExecutionPath(file.filename)
                 || isCiExecutionPath(file.previous_filename || '')
@@ -417,12 +459,12 @@ jobs:
                 return;
               }
 
-              const latestCommitSha = commits.at(-1).sha;
-              const { data: latestCommit } = await github.rest.repos.getCommit({
-                owner,
-                repo,
-                ref: latestCommitSha,
-              });
+              const latestCommit = commits.at(-1);
+              const latestCommitSha = latestCommit.sha;
+              if (latestCommitSha !== pr.head.sha) {
+                setResult(false, 'review-tail-parent-mismatch');
+                return;
+              }
               if (isCurrentBaseUpdateMerge(latestCommit, pr.base.sha)) {
                 if (prFiles.some((file) => isCiExecutionPath(file.filename))) {
                   setResult(false, 'current-base-source-ci-execution-change');
@@ -457,14 +499,10 @@ jobs:
               let expectedSha = pr.head.sha;
 
               for (let index = commits.length - 1; index >= 0; index -= 1) {
-                const sha = commits[index].sha;
-                const { data: commit } = await github.rest.repos.getCommit({
-                  owner,
-                  repo,
-                  ref: sha,
-                });
+                const commit = commits[index];
+                const sha = commit.sha;
                 const parents = commit.parents || [];
-                if (sha !== expectedSha || commit.sha !== sha) {
+                if (sha !== expectedSha) {
                   setResult(false, 'review-tail-parent-mismatch');
                   return;
                 }
@@ -485,10 +523,18 @@ jobs:
                   core.info(`including current-base update merge bridge ${sha}`);
                   continue;
                 }
-                const files = commit.files || [];
-
-                // The commit endpoint may truncate very large file lists. Fall back to full CI.
-                if (files.length === 0 || files.length >= 300) {
+                // 300개를 넘는 증적 커밋도 끝까지 읽는다. API 상한에서는 전체 CI로 돌아간다.
+                const files = await github.paginate(github.rest.repos.getCommit, {
+                  owner, repo, ref: sha, per_page: 100,
+                }, ({ data }) => {
+                  if (data.sha !== sha || !Array.isArray(data.files) || !data.files.length) {
+                    throw new Error(`unusable-commit-file-page:${sha}`);
+                  }
+                  return data.files;
+                });
+                if (files.length === 0 || files.length >= 3000
+                  || files.some((file) => !file?.filename)
+                  || new Set(files.map((file) => file.filename)).size !== files.length) {
                   setResult(false, `unusable-file-list:${sha}`);
                   return;
                 }
@@ -712,6 +758,13 @@ jobs:
                   pull_number: context.payload.pull_request.number,
                   per_page: 100,
                 });
+                // REST 목록은 최대 3,000개이므로 전체 변경 수와 맞을 때만 좁게 판정한다.
+                const expectedPrFileCount = context.payload.pull_request.changed_files;
+                if (!Number.isSafeInteger(expectedPrFileCount)
+                  || expectedPrFileCount < 0
+                  || files.length !== expectedPrFileCount) {
+                  throw new Error('Pull request file inventory incomplete');
+                }
                 writeInput({
                   eventName: context.eventName,
                   files: normalizedFiles(files),
@@ -784,9 +837,10 @@ jobs:
           IMPACT_AUTHORITY: ${{ steps.collect-impact.outputs.authority || 'unavailable' }}
           RUST_REQUIRED: ${{ steps.impact.outputs.rust_required || 'true' }}
           FRONTEND_MODE: ${{ steps.impact.outputs.frontend_mode || 'package' }}
+          FRONTEND_CANVAS_REQUIRED: ${{ steps.impact.outputs.frontend_canvas_required || 'true' }}
           RENDER_REQUIRED: ${{ steps.impact.outputs.render_required || 'true' }}
           NATIVE_SKIA_REQUIRED: ${{ steps.impact.outputs.native_skia_required || 'true' }}
-          CODEQL_LANGUAGES: ${{ steps.impact.outputs.codeql_languages || 'javascript-typescript,python,rust' }}
+          CODEQL_LANGUAGES: ${{ steps.impact.outputs.codeql_languages || 'javascript-typescript,python,rust,actions' }}
           CLASSIFICATION_STATUS: ${{ steps.impact.outputs.classification_status || 'full' }}
           CLASSIFIER_VERSION: ${{ steps.impact.outputs.classifier_version || 'unavailable' }}
           IMPACT_REASON: ${{ steps.impact.outputs.reason || 'fail-closed:impact-unavailable' }}
@@ -803,14 +857,246 @@ jobs:
             printf '| authority | %s |\n' "${IMPACT_AUTHORITY}"
             printf '| rust_required | %s |\n' "${RUST_REQUIRED}"
             printf '| frontend_mode | %s |\n' "${FRONTEND_MODE}"
+            printf '| frontend_canvas_required | %s |\n' "${FRONTEND_CANVAS_REQUIRED}"
             printf '| render_required | %s |\n' "${RENDER_REQUIRED}"
             printf '| native_skia_required | %s |\n' "${NATIVE_SKIA_REQUIRED}"
             printf '| codeql_languages | %s |\n' "${CODEQL_LANGUAGES}"
             printf '| classification_status | %s |\n' "${CLASSIFICATION_STATUS}"
             printf '| classifier_version | %s |\n' "${CLASSIFIER_VERSION}"
             printf '| reason | %s |\n' "${IMPACT_REASON}"
-            printf '| security_sweep_samples_json | `%s` |\n' "${SECURITY_SWEEP_SAMPLES_JSON}"
+            printf '| security_sweep_samples_json | %s |\n' "\`${SECURITY_SWEEP_SAMPLES_JSON}\`"
           } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Verify release regression evidence
+        id: release-regression-evidence
+        if: >-
+          ${{
+            (github.event_name == 'pull_request' && github.base_ref == 'main'
+            && github.head_ref == 'devel' && github.event.pull_request.head.repo.full_name == github.repository)
+            || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+          }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const scope = context.repo;
+            const repositoryId = Number(process.env.GITHUB_REPOSITORY_ID);
+            const isSha = (value) => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
+            const positiveId = (value) => Number.isSafeInteger(value) && value > 0;
+            const succeeded = (item) => item.status === 'completed' && item.conclusion === 'success';
+            const fallback = (reason) => core.notice(`Release regression evidence unavailable: ${reason}`);
+
+            const canonical = (pr) => pr?.base?.ref === 'main' && pr.base.repo?.id === repositoryId
+              && pr.head?.ref === 'devel' && pr.head.repo?.id === repositoryId
+              && isSha(pr.base.sha) && isSha(pr.head.sha) && pr.base.sha !== pr.head.sha;
+            const resolve = async (sha) => {
+              const { data } = await github.rest.git.getCommit({ ...scope, commit_sha: sha });
+              if (data.sha !== sha || !isSha(data.tree?.sha)) throw new Error('invalid Git commit');
+              return data;
+            };
+            async function successfulAttempt(event, sha, cutoff) {
+              const { data: { workflow_runs: runs } } = await github.rest.actions.listWorkflowRuns({
+                ...scope, workflow_id: 'ci.yml', event, branch: 'devel', head_sha: sha, per_page: 100,
+              });
+              const run = runs.find((item) => item.event === event
+                && item.path === '.github/workflows/ci.yml' && item.head_branch === 'devel'
+                && item.repository?.id === repositoryId && item.head_repository?.id === repositoryId
+                && item.head_sha === sha && Date.parse(item.created_at) <= cutoff);
+              if (!run || !positiveId(run.id) || !positiveId(run.run_attempt) || !succeeded(run)) {
+                throw new Error(`successful ${event} CI attempt is unavailable`);
+              }
+              if (event === 'workflow_dispatch' && (run.actor?.login !== 'edwardkim'
+                || run.triggering_actor?.login !== 'edwardkim')) {
+                throw new Error('manual regression attempt was not started by the maintainer');
+              }
+              const jobs = await github.paginate('GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs', {
+                ...scope, run_id: run.id, attempt_number: run.run_attempt, per_page: 100,
+              });
+              const requireJob = (name) => {
+                const named = jobs.filter((job) => job.name === name);
+                const job = named[0];
+                if (named.length !== 1 || job.run_id !== run.id || job.head_sha !== sha
+                  || !succeeded(job) || !(Date.parse(job.completed_at) <= cutoff)) {
+                  throw new Error(`required ${event} job did not succeed: ${name}`);
+                }
+                return job;
+              };
+              return { run, requireJob };
+            }
+            function requireStep(job, name) {
+              const named = job.steps.filter((step) => step.name === name);
+              if (named.length !== 1 || !succeeded(named[0])) {
+                throw new Error(`required step did not succeed: ${name}`);
+              }
+            }
+            const runArtifacts = (id) => github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
+              ...scope, run_id: id, per_page: 100,
+            });
+
+            try {
+              if (!positiveId(repositoryId) || !isSha(context.sha)) return fallback('invalid repository or SHA');
+              const target = await resolve(context.sha);
+              let pr = context.payload.pull_request;
+              let cutoff = Date.now();
+              const isTag = context.eventName === 'push' && context.ref.startsWith('refs/tags/v');
+              if (isTag) {
+                const pulls = await github.paginate(github.rest.pulls.list, {
+                  ...scope, state: 'closed', base: 'main', head: `${scope.owner}:devel`, per_page: 100,
+                });
+                const matches = pulls.filter((item) => canonical(item) && item.state === 'closed'
+                  && item.merge_commit_sha === target.sha && Number.isFinite(Date.parse(item.merged_at)));
+                if (matches.length !== 1 || !positiveId(matches[0].number)) {
+                  return fallback('tag has no unique merged promotion PR');
+                }
+                [pr] = matches;
+                cutoff = Date.parse(pr.merged_at);
+              } else if (context.eventName !== 'pull_request' || pr?.draft !== false) {
+                return fallback('event is outside the release promotion path');
+              }
+              if (!canonical(pr) || target.parents.map(({ sha }) => sha).join(' ') !== `${pr.base.sha} ${pr.head.sha}`) {
+                return fallback('commit is outside canonical promotion topology');
+              }
+              const devel = await resolve(pr.head.sha);
+              if (target.tree.sha !== devel.tree.sha) return fallback('promotion tree differs from the devel tree');
+
+              if (isTag) {
+                const { run, requireJob } = await successfulAttempt('pull_request', devel.sha, cutoff);
+                requireStep(requireJob('Workflow promotion preflight'), 'Upload promotion tree evidence');
+                requireJob('Build & Test');
+                // The runs API can omit pull_requests for a same-repository PR.
+                // This receipt binds the actual PR merge ref to this attempt.
+                const prefix = `release-regression-promotion-v1-${pr.number}-${run.run_attempt}-`;
+                const receipts = (await runArtifacts(run.id)).filter((artifact) => artifact.expired === false
+                  && Date.parse(artifact.created_at) <= cutoff && artifact.name.startsWith(prefix)
+                  && isSha(artifact.name.slice(prefix.length)));
+                if (receipts.length !== 1) return fallback('exact promotion PR tree receipt is unavailable');
+                const tested = await resolve(receipts[0].name.slice(prefix.length));
+                if (tested.tree.sha !== target.tree.sha
+                  || tested.parents.map(({ sha }) => sha).join(' ') !== `${pr.base.sha} ${devel.sha}`) {
+                  return fallback('tested promotion tree differs from the tagged tree');
+                }
+              }
+
+              const { run, requireJob } = await successfulAttempt('workflow_dispatch', devel.sha, cutoff);
+              requireJob('CI preflight');
+              requireStep(requireJob('Build & Test'), 'Verify archive shard totals');
+              requireJob('Lint (fmt, clippy, WASM check)');
+              const native = requireJob('Native Skia tests');
+              requireStep(native, 'Native Skia tests');
+              requireStep(native, 'Upload devel regression evidence');
+              requireStep(requireJob('Frontend package gates'), 'Run frontend Canvas gates');
+              for (const letter of 'abcde') {
+                requireJob(`build-test-archive-${letter} / Build test archive (${letter})`);
+                requireJob(`test-archive-${letter}-shard-1 / Default-feature tests (Archive ${letter.toUpperCase()})`);
+              }
+              const name = `devel-regression-v1-${run.run_attempt}-${devel.sha}-${devel.tree.sha}`;
+              const receipts = (await runArtifacts(run.id)).filter((artifact) => artifact.name === name && artifact.expired === false
+                && Date.parse(artifact.created_at) <= Date.parse(native.completed_at));
+              if (receipts.length !== 1) return fallback('exact devel tree receipt is unavailable');
+
+              core.notice(`Reusing devel regression run ${run.id}, attempt ${run.run_attempt}, tree ${devel.tree.sha}`);
+              core.setOutput('source_attempt', String(run.run_attempt));
+              core.setOutput('source_tree', devel.tree.sha);
+              core.setOutput('source_run_id', String(run.id));
+            } catch (error) {
+              fallback(error.message);
+            }
+
+      - name: Verify release tag Native Skia evidence
+        id: native-skia-tag-evidence
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && steps.release-regression-evidence.outputs.source_run_id == '' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const scope = { owner, repo };
+            const repositoryId = Number(process.env.GITHUB_REPOSITORY_ID);
+            const isSha = (value) => /^[0-9a-f]{40}$/.test(value);
+            const positiveId = (value) => Number.isSafeInteger(value) && value > 0;
+            const fallback = (reason) => core.notice(`Native Skia will run with release-test: ${reason}`);
+
+            try {
+              const { data: tagged } = await github.rest.git.getCommit({ ...scope, commit_sha: context.sha });
+              const parents = tagged.parents.map(({ sha }) => sha);
+              if (tagged.sha !== context.sha || !isSha(tagged.tree.sha)
+                || parents.length !== 2 || parents[0] === parents[1] || !parents.every(isSha)
+                || !positiveId(repositoryId)) {
+                return fallback('tag does not identify a two-parent promotion merge');
+              }
+
+              const pulls = await github.paginate(github.rest.pulls.list, {
+                ...scope, state: 'closed', base: 'main', head: `${owner}:devel`, per_page: 100,
+              });
+              const matches = pulls.filter((pr) => pr.state === 'closed'
+                && pr.merge_commit_sha === context.sha && Number.isFinite(Date.parse(pr.merged_at))
+                && pr.base?.ref === 'main' && pr.base.repo?.id === repositoryId
+                && pr.base.sha === parents[0] && pr.head?.ref === 'devel'
+                && pr.head.repo?.id === repositoryId && pr.head.sha === parents[1]);
+              if (matches.length !== 1 || !positiveId(matches[0].number)) {
+                return fallback('canonical merged promotion PR is unavailable');
+              }
+              const pr = matches[0];
+              const mergedAt = Date.parse(pr.merged_at);
+              const { data: { workflow_runs: runs } } = await github.rest.actions.listWorkflowRuns({
+                ...scope, workflow_id: 'ci.yml', event: 'pull_request', branch: 'devel',
+                head_sha: pr.head.sha, per_page: 100,
+              });
+              const run = runs.find((item) => item.event === 'pull_request'
+                && item.path === '.github/workflows/ci.yml' && item.head_branch === 'devel'
+                && item.repository?.id === repositoryId && item.head_repository?.id === repositoryId
+                && item.head_sha === pr.head.sha && Date.parse(item.created_at) <= mergedAt);
+              if (!run || !positiveId(run.id) || !positiveId(run.run_attempt)
+                || run.status !== 'completed' || run.conclusion !== 'success') {
+                return fallback('successful promotion CI attempt is unavailable');
+              }
+
+              const jobs = await github.paginate('GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs', {
+                ...scope, run_id: run.id, attempt_number: run.run_attempt, per_page: 100,
+              });
+              const successful = (name) => {
+                const named = jobs.filter((job) => job.name === name);
+                return named.length === 1 && named[0].run_id === run.id
+                  && named[0].head_sha === pr.head.sha
+                  && named[0].status === 'completed' && named[0].conclusion === 'success'
+                  && Date.parse(named[0].completed_at) <= mergedAt ? named[0] : null;
+              };
+              const native = successful('Native Skia tests');
+              if (!native || !successful('Build & Test') || !successful('Workflow promotion preflight')
+                || !['Native Skia tests', 'Upload Native Skia promotion evidence'].every((name) => {
+                  const steps = native.steps.filter((step) => step.name === name);
+                  return steps.length === 1 && steps[0].status === 'completed' && steps[0].conclusion === 'success';
+                })) {
+                return fallback('required promotion jobs or Native Skia steps did not succeed');
+              }
+
+              const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
+                ...scope, run_id: run.id, per_page: 100,
+              });
+              const prefix = `native-skia-promotion-v1-${pr.number}-${run.run_attempt}-`;
+              const suffix = `-${tagged.tree.sha}`;
+              const receipts = artifacts.filter((artifact) => artifact.expired === false
+                && Date.parse(artifact.created_at) <= mergedAt
+                && artifact.name.startsWith(prefix) && artifact.name.endsWith(suffix)
+                && isSha(artifact.name.slice(prefix.length, -suffix.length)));
+              if (receipts.length !== 1) return fallback('exact Native Skia tree receipt is unavailable');
+
+              // Actions run head_sha is the PR source head. The receipt binds the
+              // actual checkout to this attempt. Resolve its immutable Git object.
+              const testedSha = receipts[0].name.slice(prefix.length, -suffix.length);
+              const { data: tested } = await github.rest.git.getCommit({ ...scope, commit_sha: testedSha });
+              if (tested.sha !== testedSha || tested.tree.sha !== tagged.tree.sha
+                || tested.parents.map(({ sha }) => sha).join(' ') !== parents.join(' ')) {
+                return fallback('tested merge does not match the tagged promotion tree');
+              }
+
+              core.notice(`Reusing Native Skia from promotion PR #${pr.number}, run ${run.id}, attempt ${run.run_attempt}, tree ${tagged.tree.sha}`);
+              core.setOutput('source_run_id', String(run.id));
+            } catch (error) {
+              fallback(error.message);
+            }
 
   # A new reusable adapter can be verified before registration on main through
   # this already registered workflow. Local calls use the caller's exact commit.
@@ -818,6 +1104,24 @@ jobs:
     uses: ./.github/workflows/release-operations-contracts.yml
     needs: [preflight]
     if: github.event_name == 'workflow_dispatch' && needs.preflight.result == 'success'
+    permissions:
+      contents: read
+
+  print-receipt-index:
+    uses: ./.github/workflows/print-receipt-index.yml
+    needs: [preflight]
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      && github.ref == 'refs/heads/devel'
+      && needs.preflight.result == 'success'
+    permissions:
+      contents: read
+
+  # Bootstrap the new packaging workflow from this registered manual caller.
+  native-host-package:
+    uses: ./.github/workflows/native-host-package.yml
+    needs: [preflight]
+    if: github.event_name == 'workflow_dispatch' && inputs.native_host_package && needs.preflight.result == 'success'
     permissions:
       contents: read
 
@@ -862,12 +1166,12 @@ jobs:
 
   # [#2393] 기본 테스트 병렬화 — CI impact preflight가 frontend·Rust·Native Skia
   # gate와 worker 조건을 나누는 경계다.
-  # [#6251] archive A는 source-side lib test를 단일 worker가 소비하고, B/C/D는
+  # [#6251] archive A는 source-side lib test를 단일 worker가 소비하고, B/C/D/E는
   # integration target을 시간 기준으로 분배해 각각 compile/link한다.
   # required check 는 집계 job "Build & Test" 로 불변이다.
   # [#5388] M04-4: tests/cases/prop_*_roundtrip.rs 는 정규 shard 가 archive 에서
   # 자동 실행한다. 전용 싼 job 은 .github/workflows/proptest-roundtrip.yml
-  # (원본 부재 skip). 5번째 shard 를 넣지 않는다 — 집계는 4 worker 합이다.
+  # (원본 부재 skip). #8267: 다섯 archive의 예상 수와 다섯 worker 실행 수를 각각 대조한다.
   build-test-archive-a:
     uses: ./.github/workflows/build-nextest-archives.yml
     needs: [preflight]
@@ -885,6 +1189,7 @@ jobs:
       timeout_minutes: ${{ fromJSON(needs.preflight.outputs.test_archive_timeout_minutes || '60') }}
       archive_label: a
       target_group: lib
+      security_sweep_samples_json: ${{ needs.preflight.outputs.security_sweep_samples_json || '[]' }}
 
 
   build-test-archive-b:
@@ -949,22 +1254,51 @@ jobs:
       target_group: integration-d
       duration_policy_sha: ${{ needs.resolve-nextest-duration-policy.outputs.duration_policy_sha }}
 
+  build-test-archive-e:
+    uses: ./.github/workflows/build-nextest-archives.yml
+    needs: [preflight, resolve-nextest-duration-policy]
+    if: >-
+      ${{
+        always()
+        && needs.preflight.result == 'success'
+        && needs.preflight.outputs.fast_pass != 'true'
+        && needs.preflight.outputs.rust_required == 'true'
+        && needs.resolve-nextest-duration-policy.result == 'success'
+      }}
+    permissions:
+      contents: read
+    with:
+      cargo_profile: ${{ needs.preflight.outputs.test_profile || 'release' }}
+      timeout_minutes: ${{ fromJSON(needs.preflight.outputs.test_archive_timeout_minutes || '60') }}
+      archive_label: e
+      target_group: integration-e
+      duration_policy_sha: ${{ needs.resolve-nextest-duration-policy.outputs.duration_policy_sha }}
+
   lint:
     name: Lint (fmt, clippy, WASM check)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # [#3284] 러너 hang 을 실패로 드러내는 상한 (성능 목표 아님) — 실험 종료 후에도 유지
-    timeout-minutes: 20
+    # [#8548] checkout·선행 계약 검사 뒤 Native/WASM/workspace 검사를 끝낼 여유를 포함한다.
+    timeout-minutes: 45
     needs: preflight
     if: ${{ always() && needs.preflight.result == 'success' && needs.preflight.outputs.fast_pass != 'true' && needs.preflight.outputs.rust_required == 'true' }}
     permissions:
       contents: read
 
     steps:
+      # 관찰 전용 로그다. 검사 명령과 실패 종료 코드는 그대로 유지한다.
+      - name: Disk space before checkout
+        run: df -h || true
+
       # PR base와 HEAD의 3-way diff 정책은 공통 조상이 필요하다. shallow checkout에서는
       # base SHA만 별도 fetch해도 merge-base가 없어 정책 검사가 fail-closed 된다.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+
+      - name: Disk space after checkout
+        if: ${{ always() }}
+        run: df -h || true
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable 브랜치 (2026-08-01 시점)
@@ -973,28 +1307,54 @@ jobs:
           components: clippy, rustfmt
           targets: wasm32-unknown-unknown
 
+      - name: Disk space after Rust toolchain installation
+        if: ${{ always() }}
+        run: df -h || true
+
       - name: Rust build cache
-        uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2.9.1
+        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2.9.3 이후 workspace root key 보정
         with:
-          shared-key: lint
+          shared-key: ubuntu-24.04-lint
           save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/devel' || github.ref == 'refs/heads/main') }}
+
+      - name: Disk space after Rust build cache restore
+        if: ${{ always() }}
+        run: df -h || true
 
       # `Cargo.toml`의 integration target은 파생 harness를 가리킨다. 깨끗한
       # checkout에서도 fmt/clippy가 target을 해석하기 전에 먼저 준비한다.
       - name: Prepare derived Rust test suites
-        run: node scripts/rust-test-suite-manifest.mjs --prepare
+        run: |
+          df -h || true
+          trap 'df -h || true' EXIT
+          node scripts/rust-test-suite-manifest.mjs --prepare
 
       - name: Format check
-        run: cargo fmt --all -- --check
+        run: |
+          df -h || true
+          trap 'df -h || true' EXIT
+          cargo fmt --all -- --check
+
+      - name: Validate Visual Sweep PNG contracts
+        run: |
+          df -h || true
+          trap 'df -h || true' EXIT
+          rhwp_visual_contract_env="${RUNNER_TEMP}/rhwp-visual-sweep-contracts"
+          python3 -m venv "$rhwp_visual_contract_env"
+          "$rhwp_visual_contract_env/bin/python" -m pip install Pillow==12.3.0 fonttools==4.64.0 Brotli==1.1.0 pypdfium2==5.13.0
+          "$rhwp_visual_contract_env/bin/python" -m unittest discover -s scripts/tests -p 'test_visual_sweep*.py'
 
       - name: Validate CI impact classifier
         run: |
+          df -h || true
+          trap 'df -h || true' EXIT
           node --test scripts/tests/ci-impact-classifier.test.cjs
           node --test scripts/tests/ci-impact-policy.test.cjs
           node --test scripts/tests/ci-impact-controller-contract.test.cjs
           node --test scripts/tests/ci-workflow-evidence.test.cjs
           node --test scripts/tests/collect-postmerge-duration-data.test.mjs
           python3 -m unittest scripts/tests/test_postmerge_duration_workflow.py
+          node --test scripts/tests/pr-ci-summary.test.cjs
           node --test scripts/tests/ci-impact-report.test.cjs
           python3 -m unittest scripts/tests/test_ci_impact_workflow.py
 
@@ -1007,6 +1367,8 @@ jobs:
           RHWP_TEST_POLICY_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name || '' }}
           RHWP_REPOSITORY: ${{ github.repository }}
         run: |
+          df -h || true
+          trap 'df -h || true' EXIT
           policy_base_ref="$RHWP_TEST_POLICY_BASE_SHA"
 
           # main이 현행 test-policy 도입 전 release라면 canonical devel -> main
@@ -1044,15 +1406,18 @@ jobs:
           node scripts/rust-test-suite-manifest.mjs --check "${base_args[@]}"
           node --test scripts/tests/rust-unit-test-tiers.test.mjs
           node scripts/rust-unit-test-tiers.mjs --check "${base_args[@]}"
-          node scripts/run-rust-test.mjs --print issue_1035_alignment
+          node scripts/run-rust-test.mjs --print mcp_password_contract
 
       - name: Test internal Rust crates
         run: |
+          df -h || true
+          trap 'df -h || true' EXIT
           cargo test --workspace \
             --exclude rhwp \
             --exclude rhwp-subsecond \
             --exclude rhwp-native-ffi \
             --exclude batch-convert \
+            --exclude llm-verifier-verdict-protocol \
             --lib
 
       # 독립 verifier 패키지는 root Cargo target과 Python workflow 계약 범위 밖이다.
@@ -1060,6 +1425,8 @@ jobs:
       # criteria_decomp는 위 workspace test가 담당하고, repeat_eval·tool_version_gate는 standalone manifest다.
       - name: Validate LLM verifier tool contracts
         run: |
+          df -h || true
+          trap 'df -h || true' EXIT
           export PYTHONPATH=tools/llm_verifier
           python3 -m unittest discover -s tools/llm_verifier/third_party_replay/tests -p 'test_*.py'
           python3 -m unittest discover -s tools/llm_verifier/shadow_agree/tests -p 'test_*.py'
@@ -1069,17 +1436,32 @@ jobs:
           cargo test --manifest-path tools/llm_verifier/repeat_eval/Cargo.toml
           cargo test --manifest-path tools/llm_verifier/tool_version_gate/Cargo.toml
 
+      - name: Validate Visual Sweep PNG server
+        run: |
+          df -h || true
+          trap 'df -h || true' EXIT
+          node --test scripts/tests/visual-sweep-png-server.test.mjs
+
       - name: Validate Render Diff trigger policy
-        run: python3 -m unittest scripts/tests/test_render_diff_workflow.py
+        run: |
+          df -h || true
+          trap 'df -h || true' EXIT
+          python3 -m unittest scripts/tests/test_render_diff_workflow.py scripts/tests/test_verify_release_wasm.py
 
       - name: Validate canvaskit-parity batch map
-        run: python3 -m unittest scripts/tests/test_canvaskit_parity_batches.py
+        run: |
+          df -h || true
+          trap 'df -h || true' EXIT
+          python3 -m unittest scripts/tests/test_canvaskit_parity_batches.py
 
       # [#4080] workflow 계약 테스트는 추가해 놓고 배선을 잊으면 한 번도 돌지 않는다.
       # 아래 목록은 test_workflow_contract_wiring.py 가 강제한다 — 새 계약 테스트를
       # 추가하면 그 테스트가 실패하므로 여기 한 줄을 같이 넣어야 한다.
       - name: Validate workflow contracts
         run: |
+          df -h || true
+          trap 'df -h || true' EXIT
+          python3 -m unittest scripts/tests/test_crates_io_source_preflight.py scripts/tests/test_crates_io_publish_preflight.py
           node --test scripts/tests/issue-form-labels.test.mjs
           node --test scripts/tests/verify-trusted-postmerge-ci-reuse.test.mjs
           node --test scripts/tests/verify-trusted-postmerge-ci-reuse-squash.test.mjs
@@ -1101,37 +1483,59 @@ jobs:
           python3 -m unittest scripts/tests/test_llm_verifier_workflow.py
           python3 -m unittest scripts/tests/test_undo_depth_e2e_workflow.py
           python3 -m unittest scripts/tests/test_workflow_contract_wiring.py
+          python3 -m unittest scripts/tests/test_wasm_pack_locked.py
 
       # [#4715] 채택 척추 — 에이전트 작업 표준(AWS)이 전 표면에서 정합한지.
       # 바이너리 불요(커밋 문서만) — 표면이 늘어도 표준 링크가 끊기지 않게 한다.
       - name: Validate adoption spine contract
-        run: python3 -m unittest scripts/tests/test_adoption_spine.py
+        run: |
+          df -h || true
+          trap 'df -h || true' EXIT
+          python3 -m unittest scripts/tests/test_adoption_spine.py
 
       # [#4718] 계획 템플릿 형식 계약 — 자가검증 계획 시작점이 스키마를 지키는지.
       - name: Validate planner templates
-        run: python3 -m unittest scripts/tests/test_planner_templates.py
+        run: |
+          df -h || true
+          trap 'df -h || true' EXIT
+          python3 -m unittest scripts/tests/test_planner_templates.py
 
       # [#4720] 에이전트 노동 운영체제 — 부서가 실재 pack/트랙/과제에 매핑되고
       # 자동 배치기가 유효한 배정을 내는지. 바이너리 불요.
       - name: Validate agent org contract
-        run: python3 -m unittest scripts/tests/test_agent_org.py
+        run: |
+          df -h || true
+          trap 'df -h || true' EXIT
+          python3 -m unittest scripts/tests/test_agent_org.py
 
       # [#4726] 에이전트 프레임 메타 가드 — 등재된 모든 하위체계가 가드를 가지고
       # 머지분은 실재하는지. 틀 밖 확장을 막는 상위 불변식. 바이너리 불요.
       - name: Validate agent frame contract
-        run: python3 -m unittest scripts/tests/test_agent_frame.py
+        run: |
+          df -h || true
+          trap 'df -h || true' EXIT
+          python3 -m unittest scripts/tests/test_agent_frame.py
 
       # [#4728] 외부 현실 채점 계약 — 코어 견인과 메타-시스템 외부 채택을
       # 섞지 않고, self-graded 상태를 정직하게 보고하는지. 바이너리 불요.
       - name: Validate external reality check contract
-        run: python3 -m unittest scripts/tests/test_reality_check.py
+        run: |
+          df -h || true
+          trap 'df -h || true' EXIT
+          python3 -m unittest scripts/tests/test_reality_check.py
 
       - name: Clippy
-        run: cargo clippy -- -D warnings
+        run: |
+          df -h || true
+          trap 'df -h || true' EXIT
+          cargo clippy -- -D warnings
 
       # [#4630] wasm32 전용 cfg 경로의 lint 부채는 네이티브 Clippy로 보이지 않는다.
       - name: Clippy (WASM32)
-        run: cargo clippy -p rhwp --lib --target wasm32-unknown-unknown -- -D warnings
+        run: |
+          df -h || true
+          trap 'df -h || true' EXIT
+          cargo clippy -p rhwp --lib --target wasm32-unknown-unknown -- -D warnings
 
       # [#3664] Native FFI 크레이트가 워크스페이스 밖이라 어느 CI job 도 건드리지
       # 않는 사이 코어 API 변경을 못 따라가 이미 컴파일이 깨져 있었다(C#·Swift 래퍼
@@ -1141,10 +1545,14 @@ jobs:
       # 게이트 불일치로 `--workspace` 를 상시 깨뜨렸기 때문이다. 그 결함을 고쳐
       # **워크스페이스 전체**로 넓힌다. 앞으로 추가되는 멤버가 자동으로 검사 대상이
       # 되며, 깨진 채 들어오면 여기서 막힌다(그것이 이 가드의 목적이다).
+      # [#8391] verdict_protocol만 자동 CI에서 제외한다. 소스와 수동 실행은 유지한다.
       - name: Check workspace members (FFI bindings, tools)
         run: |
-          cargo build --workspace
-          cargo clippy --workspace --all-targets -- -D warnings
+          df -h || true
+          trap 'df -h || true' EXIT
+          cargo build --workspace --exclude llm-verifier-verdict-protocol
+          df -h || true
+          cargo clippy --workspace --exclude llm-verifier-verdict-protocol --all-targets -- -D warnings
 
       # [로드맵 R12] 에이전트 표면 선검사 — 실패 경로 전수(전 명령 "없는 파일" 호출
       # → exit≠0 + stdout 0바이트)·미선언 명령 감지(capabilities 에 flags 를 선언하지
@@ -1154,16 +1562,23 @@ jobs:
       # PR 목록 조회, 경고 전용)는 이 저장소의 병렬 세션 운영 규약용이라 CI 실행과는
       # 무관하므로 --no-network 로 끈다(tools/agent_preflight.py 참고).
       - name: Agent preflight (failure-path sweep + undeclared-command detection)
-        run: python3 tools/agent_preflight.py --repo . --bin target/debug/rhwp --no-network
+        run: |
+          df -h || true
+          trap 'df -h || true' EXIT
+          python3 tools/agent_preflight.py --repo . --bin target/debug/rhwp --no-network
 
       - name: Check WASM target
-        run: cargo check --target wasm32-unknown-unknown --lib
+        run: |
+          df -h || true
+          trap 'df -h || true' EXIT
+          cargo check --target wasm32-unknown-unknown --lib
 
   native-skia-tests:
     name: Native Skia tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # [#3284] 러너 hang 을 실패로 드러내는 상한 (성능 목표 아님) — 실험 종료 후에도 유지
-    timeout-minutes: 30
+    # 차가운 캐시의 빌드와 정식 Native 검사 묶음을 끝까지 실행한다 (#8889 run 42744623533).
+    timeout-minutes: 45
     # [#5164 Stage 3] Native Skia는 독립 runner에서 실행되므로 lint·frontend를 기다리지 않는다.
     # 각 lane의 성공·skip 계약은 최종 Build & Test 집계 job이 함께 검증한다.
     needs: [preflight]
@@ -1173,6 +1588,7 @@ jobs:
         && needs.preflight.result == 'success'
         && needs.preflight.outputs.fast_pass != 'true'
         && needs.preflight.outputs.native_skia_required == 'true'
+        && needs.preflight.outputs.native_skia_reuse_run_id == ''
       }}
     permissions:
       contents: read
@@ -1216,17 +1632,32 @@ jobs:
       # Linux-cargo-* namespace 대신 Native Skia 전용 shared key를 사용한다.
       # PR은 restore-only, devel/main push만 save하는 신뢰 경계를 유지한다.
       - name: Rust build cache
-        uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2.9.1
+        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2.9.3 이후 workspace root key 보정
         with:
-          shared-key: native-skia
+          shared-key: ubuntu-24.04-native-skia
           save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/devel' || github.ref == 'refs/heads/main') }}
 
       - name: Install native Skia runtime packages
         id: native-skia-runtime
         run: |
-          # hosted runner의 APT mirror 지연·dpkg lock이 Native Skia lane 전체를
-          # 장시간 pending으로 남기지 않게 한다. 재시도 후에도 회복하지 못하면
-          # 3분 안에 APT 단계 실패로 원인을 드러낸다.
+          set -euo pipefail
+          # 실제 개발 라이브러리와 지정 글꼴이 있으면 APT만 생략한다.
+          # 필수 Native Skia 테스트는 생략하지 않는다.
+          native_skia_runtime_ready() {
+            command -v pkg-config >/dev/null && command -v fc-match >/dev/null || return 1
+            pkg-config --exists fontconfig freetype2 || return 1
+            local family font_file
+            family="$(fc-match --format='%{family[0]}' 'DejaVu Sans')" || return 1
+            font_file="$(fc-match --format='%{file}' 'DejaVu Sans')" || return 1
+            [[ "$family" == 'DejaVu Sans' && -r "$font_file" ]]
+          }
+          if native_skia_runtime_ready; then
+            echo "Native Skia dependencies are already available; APT is unnecessary."
+            pkg-config --modversion fontconfig freetype2
+            exit 0
+          fi
+
+          # APT 호출은 각각 180초로 제한한다. 실패한 명령만 60초 간격으로 최대 3회 다시 시도한다.
           apt_options=(
             -o Acquire::Retries=3
             -o Acquire::http::Timeout=30
@@ -1234,37 +1665,50 @@ jobs:
             -o DPkg::Lock::Timeout=60
           )
           install_apt() {
-            set +e
-            sudo env DEBIAN_FRONTEND=noninteractive \
-              timeout 180 apt-get "${apt_options[@]}" "$@"
-            local status=$?
-            set -e
+            local status retry
+            for retry in 0 1 2 3; do
+              if sudo env DEBIAN_FRONTEND=noninteractive \
+                timeout 180 apt-get "${apt_options[@]}" "$@"; then
+                return 0
+              else
+                status=$?
+              fi
+              if (( retry == 3 )); then
+                break
+              fi
+              printf '::warning::Native Skia APT %s exited with %d; retry %d/3 in 60 seconds.\n' \
+                "$1" "$status" "$((retry + 1))"
+              sleep 60
+            done
 
             if [[ "${status}" -eq 124 ]]; then
-              echo "::warning::Native Skia tests skipped: APT command exceeded 180 seconds."
-              echo "available=false" >> "$GITHUB_OUTPUT"
-              exit 0
+              echo "::error::Native Skia APT $1 exceeded 180 seconds on the final attempt."
+            else
+              echo "::error::Native Skia APT $1 failed after 3 retries (exit $status)."
             fi
-            return "${status}"
+            exit "${status}"
           }
 
           install_apt update
           install_apt install -y --no-install-recommends \
+            pkg-config \
+            fontconfig \
             fonts-dejavu-core \
             libfontconfig1-dev \
             libfreetype6-dev
-          echo "available=true" >> "$GITHUB_OUTPUT"
+          if ! native_skia_runtime_ready; then
+            echo "::error::Native Skia dependencies are still unavailable after installation."
+            exit 1
+          fi
 
       # Native Skia starts from a clean checkout but compiles generated
       # integration-test targets through Cargo, so prepare them locally first.
       - name: Prepare derived Rust test suites
-        if: steps.native-skia-runtime.outputs.available != 'false'
         run: node scripts/rust-test-suite-manifest.mjs --prepare
 
       - name: Native Skia tests
-        if: steps.native-skia-runtime.outputs.available != 'false'
         env:
-          TEST_PROFILE: ${{ needs.preflight.outputs.test_profile || 'release' }}
+          TEST_PROFILE: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && 'release-test' || needs.preflight.outputs.test_profile || 'release' }}
         run: |
           set -euo pipefail
           case "${TEST_PROFILE}" in
@@ -1275,9 +1719,23 @@ jobs:
               node scripts/run-rust-test.mjs --cargo-test issue_1144_native -- --profile release-test --features native-skia --verbose
               node scripts/run-rust-test.mjs --cargo-test issue_2225_missing_picture_placeholder -- --profile release-test --features native-skia --verbose
               node scripts/run-rust-test.mjs --cargo-test render_p37_direct_pdf_export -- --profile release-test --features native-skia --verbose
+              node scripts/run-rust-test.mjs --cargo-test issue_7950_pdf_paint -- --profile release-test --features native-skia --verbose
               node scripts/run-rust-test.mjs --cargo-test issue_2083_hide_fill_page_background -- --profile release-test --features native-skia --verbose
               node scripts/run-rust-test.mjs --cargo-test issue_2292_chart_png_clip -- --profile release-test --features native-skia --verbose
               node scripts/run-rust-test.mjs --cargo-test issue_2293_chart_png_text -- --profile release-test --features native-skia --verbose
+              node scripts/run-rust-test.mjs --cargo-test issue_7820_sixel_contract -- --profile release-test --features native-skia --verbose
+              node scripts/run-rust-test.mjs --cargo-test issue_8150_kitty_contract -- --profile release-test --features native-skia --verbose
+              node scripts/run-rust-test.mjs --cargo-test issue_4961_font_decision_trace -- --profile release-test --features native-skia --verbose
+              node scripts/run-rust-test.mjs --cargo-test issue_7902_original_frame_and_content -- --profile release-test --features native-skia --verbose
+              node scripts/run-rust-test.mjs --cargo-test issue_8160_hwp2022_paragraph_relations -- --profile release-test --features native-skia --verbose
+              node scripts/run-rust-test.mjs --cargo-test native_fractional_glyph_origin -- --profile release-test --features native-skia --verbose
+              node scripts/run-rust-test.mjs --cargo-test skia_native_glyph_replay -- --profile release-test --features native-skia --verbose
+              node scripts/run-rust-test.mjs --cargo-test issue_8153_opaque_mixed_axis_image_sampling -- --profile release-test --features native-skia --verbose
+              node scripts/run-rust-test.mjs --cargo-test issue_8153_print_glyph_geometry -- --profile release-test --features native-skia --verbose
+              node scripts/run-rust-test.mjs --cargo-test issue_8153_symbol_fallback -- --profile release-test --features native-skia --verbose
+              node scripts/run-rust-test.mjs --cargo-test issue_536_native_region_cache -- --profile release-test --features native-skia --verbose
+              node scripts/run-rust-test.mjs --cargo-test skia_region_plan -- --profile release-test --features native-skia --verbose
+              node scripts/run-rust-test.mjs --cargo-test skia_host_surface -- --profile release-test --features native-skia --verbose
               ;;
             release)
               echo "profile=release event=${GITHUB_EVENT_NAME} ref=${GITHUB_REF}"
@@ -1286,9 +1744,23 @@ jobs:
               node scripts/run-rust-test.mjs --cargo-test issue_1144_native -- --release --features native-skia --verbose
               node scripts/run-rust-test.mjs --cargo-test issue_2225_missing_picture_placeholder -- --release --features native-skia --verbose
               node scripts/run-rust-test.mjs --cargo-test render_p37_direct_pdf_export -- --release --features native-skia --verbose
+              node scripts/run-rust-test.mjs --cargo-test issue_7950_pdf_paint -- --release --features native-skia --verbose
               node scripts/run-rust-test.mjs --cargo-test issue_2083_hide_fill_page_background -- --release --features native-skia --verbose
               node scripts/run-rust-test.mjs --cargo-test issue_2292_chart_png_clip -- --release --features native-skia --verbose
               node scripts/run-rust-test.mjs --cargo-test issue_2293_chart_png_text -- --release --features native-skia --verbose
+              node scripts/run-rust-test.mjs --cargo-test issue_7820_sixel_contract -- --release --features native-skia --verbose
+              node scripts/run-rust-test.mjs --cargo-test issue_8150_kitty_contract -- --release --features native-skia --verbose
+              node scripts/run-rust-test.mjs --cargo-test issue_4961_font_decision_trace -- --release --features native-skia --verbose
+              node scripts/run-rust-test.mjs --cargo-test issue_7902_original_frame_and_content -- --release --features native-skia --verbose
+              node scripts/run-rust-test.mjs --cargo-test issue_8160_hwp2022_paragraph_relations -- --release --features native-skia --verbose
+              node scripts/run-rust-test.mjs --cargo-test native_fractional_glyph_origin -- --release --features native-skia --verbose
+              node scripts/run-rust-test.mjs --cargo-test skia_native_glyph_replay -- --release --features native-skia --verbose
+              node scripts/run-rust-test.mjs --cargo-test issue_8153_opaque_mixed_axis_image_sampling -- --release --features native-skia --verbose
+              node scripts/run-rust-test.mjs --cargo-test issue_8153_print_glyph_geometry -- --release --features native-skia --verbose
+              node scripts/run-rust-test.mjs --cargo-test issue_8153_symbol_fallback -- --release --features native-skia --verbose
+              node scripts/run-rust-test.mjs --cargo-test issue_536_native_region_cache -- --release --features native-skia --verbose
+              node scripts/run-rust-test.mjs --cargo-test skia_region_plan -- --release --features native-skia --verbose
+              node scripts/run-rust-test.mjs --cargo-test skia_host_surface -- --release --features native-skia --verbose
               ;;
             *)
               echo "::error::Unknown test profile: ${TEST_PROFILE}"
@@ -1296,9 +1768,61 @@ jobs:
               ;;
           esac
 
+      - name: Record Native Skia promotion evidence
+        id: native-skia-promotion-evidence
+        continue-on-error: true
+        if: >-
+          ${{
+            github.event_name == 'pull_request' && github.base_ref == 'main'
+            && github.head_ref == 'devel' && github.event.pull_request.head.repo.full_name == github.repository
+          }}
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tested_sha="$(git rev-parse HEAD)"
+          [[ "${tested_sha}" == "${GITHUB_SHA}" ]]
+          tree_sha="$(git rev-parse 'HEAD^{tree}')"
+          printf '%s\n' "${tree_sha}" > "${RUNNER_TEMP}/native-skia-promotion-tree.txt"
+          printf 'artifact_name=native-skia-promotion-v1-%s-%s-%s-%s\n' \
+            "${PR_NUMBER}" "${GITHUB_RUN_ATTEMPT}" "${tested_sha}" "${tree_sha}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload Native Skia promotion evidence
+        if: ${{ steps.native-skia-promotion-evidence.outputs.artifact_name != '' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.native-skia-promotion-evidence.outputs.artifact_name }}
+          path: ${{ runner.temp }}/native-skia-promotion-tree.txt
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Record devel regression evidence
+        id: devel-regression-evidence
+        if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/devel' && needs.preflight.outputs.test_profile == 'release-test' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tested_sha="$(git rev-parse HEAD)"
+          [[ "${tested_sha}" == "${GITHUB_SHA}" ]]
+          tree_sha="$(git rev-parse 'HEAD^{tree}')"
+          printf '%s\n' "${tree_sha}" > "${RUNNER_TEMP}/devel-regression-tree.txt"
+          printf 'artifact_name=devel-regression-v1-%s-%s-%s\n' \
+            "${GITHUB_RUN_ATTEMPT}" "${tested_sha}" "${tree_sha}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload devel regression evidence
+        if: ${{ steps.devel-regression-evidence.outputs.artifact_name != '' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.devel-regression-evidence.outputs.artifact_name }}
+          path: ${{ runner.temp }}/devel-regression-tree.txt
+          retention-days: 7
+          if-no-files-found: error
+
   frontend-unit-gates:
     name: Frontend unit gates
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     # unit lane은 Studio 전체 TypeScript와 unit test를 검증하되 fresh WASM·extension build는 생략한다.
     needs: preflight
@@ -1310,7 +1834,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
           cache: npm
@@ -1328,9 +1852,10 @@ jobs:
 
   frontend-package-gates:
     name: Frontend package gates
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # [#6717] 직렬 package 설치가 지연돼도 회귀 gate를 실행할 여유를 두되 hang은 실패로 드러낸다.
-    timeout-minutes: 30
+    # [#8548] 실측 checkout 23분 49초와 fresh WASM·전체 package gate를 함께 수용한다.
+    timeout-minutes: 60
     # [#3268] Frontend는 Lint의 산출물을 읽지 않고 독립 runner에서 별도 target/cache를 쓴다.
     # preflight의 fast-pass·영향 판정만 기다려 Lint와 병렬 시작한다. Lint 실패 시 Frontend가
     # 끝날 수는 있지만 Native/archive는 아래 두 worker의 성공을 모두 계속 요구한다.
@@ -1341,6 +1866,32 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # WASM 링크 전에 archive/Native와 같은 공간 기준으로 미사용 도구만 정리한다.
+      - name: Free disk space (remove unused pre-installed toolchains)
+        run: |
+          set -euo pipefail
+          echo 'Disk space before cleanup:'
+          df -h /
+          df -B1 --output=source,size,used,avail,pcent,target /
+          available_gb=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+          if (( available_gb < 30 )); then
+            echo "Low disk space: ${available_gb}GB available; inspecting and removing unused toolchains."
+            for path in /usr/local/lib/android /usr/share/dotnet; do
+              if [[ -e "${path}" ]]; then
+                sudo du -sh "${path}"
+              else
+                echo "${path}: absent"
+              fi
+            done
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet
+          else
+            echo "Skip cleanup: ${available_gb}GB available"
+          fi
+
+          echo 'Disk space after cleanup:'
+          df -h /
+          df -B1 --output=source,size,used,avail,pcent,target /
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable 브랜치 (2026-08-01 시점)
@@ -1359,15 +1910,22 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-frontend-wasm-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-ubuntu-24.04-frontend-wasm-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-frontend-wasm-cargo-
+            ${{ runner.os }}-ubuntu-24.04-frontend-wasm-cargo-
 
       - name: Build fresh WASM package for frontend gates
+        if: ${{ needs.preflight.outputs.frontend_canvas_required != 'true' }}
         run: wasm-pack build --target web --dev
 
+      # #9097: Canvas 검증과 나머지 frontend gate가 같은 최적화 WASM을 소비한다.
+      # Native PDF가 필요한 입력은 별도의 기존 Render Diff도 계속 실행한다.
+      - name: Build optimized WASM for frontend Canvas gates
+        if: ${{ needs.preflight.outputs.frontend_canvas_required == 'true' }}
+        run: python3 scripts/measure_render_diff_wasm.py --profile release --build-mode standard --output output/frontend-canvas-build
+
       - name: Set up Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
           cache: npm
@@ -1376,6 +1934,7 @@ jobs:
             rhwp-chrome/package-lock.json
             rhwp-firefox/package-lock.json
             rhwp-vscode/package-lock.json
+            scripts/frontend-metrics/package-lock.json
 
       - name: Install frontend package dependencies
         run: |
@@ -1385,7 +1944,18 @@ jobs:
           npm --prefix rhwp-vscode ci --no-audit --prefer-offline
 
       - name: Verify WASM bindings and editor embed contract
-        run: node --test scripts/frontend-wasm-bindings.test.mjs scripts/frontend-editor-embed.test.mjs
+        # 아래 trace 검사는 Studio 단위 검사나 Rust suite에서 자동 수집하지 않는다.
+        # 같은 fresh WASM을 재사용하며 별도 빌드나 job을 만들지 않는다.
+        run: |
+          node --test scripts/frontend-wasm-bindings.test.mjs scripts/frontend-editor-embed.test.mjs
+          node --test scripts/tests/frontend-canvas-gates.test.mjs
+          node --test scripts/tests/font_decision_trace_contract.test.mjs scripts/tests/font_decision_trace_e2e.test.mjs
+
+      - name: Verify build dependency compatibility
+        run: |
+          npm --prefix scripts/frontend-metrics ci --no-audit --prefer-offline
+          node --test scripts/tests/frontend-dependency-compat.test.mjs
+          node scripts/frontend-metrics.mjs --out output/frontend-metrics/metrics.json --summary output/frontend-metrics/summary.md
 
       - name: Run editor package tests when declared
         run: npm --prefix npm/editor test --if-present
@@ -1419,6 +1989,38 @@ jobs:
           fi
           echo "CHROME_PATH=$chrome_path" >> "$GITHUB_ENV"
           echo "PUPPETEER_EXECUTABLE_PATH=$chrome_path" >> "$GITHUB_ENV"
+
+      - name: Validate Visual Sweep Canvas font binding
+        run: VISUAL_SWEEP_CHROME="$CHROME_PATH" node --test scripts/tests/visual-sweep-canvas-fonts.browser.mjs
+
+      - name: Install frontend Canvas Chromium
+        id: frontend-canvas-chromium
+        if: ${{ needs.preflight.outputs.frontend_canvas_required == 'true' }}
+        working-directory: rhwp-studio
+        run: |
+          browser_path=$(npx @puppeteer/browsers install chromium@1660786 --path .cache/puppeteer --format '{{path}}' | tail -n 1)
+          echo "path=$(realpath "$browser_path")" >> "$GITHUB_OUTPUT"
+
+      - name: Run frontend Canvas gates
+        if: ${{ needs.preflight.outputs.frontend_canvas_required == 'true' }}
+        env:
+          CHROME_PATH: ${{ steps.frontend-canvas-chromium.outputs.path }}
+          RHWP_WASM_BUILD_MANIFEST: ${{ github.workspace }}/output/frontend-canvas-build/build.json
+        run: node scripts/frontend-canvas-gates.mjs
+
+      - name: Upload frontend Canvas evidence
+        if: ${{ always() && needs.preflight.outputs.frontend_canvas_required == 'true' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: frontend-canvas-evidence
+          path: |
+            output/frontend-canvas-build/
+            output/frontend-canvas-gates/
+            output/e2e/
+            rhwp-studio/e2e/screenshots/render-diff/
+            rhwp-studio/e2e/screenshots/issue9077-canvas-font-alias.png
+          if-no-files-found: error
+          retention-days: 14
 
       # [#5959] 스냅샷 예산 축출 회귀 게이트(#5769) — 실 wasm 과 실 브라우저를
       # 구동해야 하므로 스텁 wasm 을 쓰는 unit 모드가 아닌 package 모드에서만 단다.
@@ -1463,10 +2065,11 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-frontend-wasm-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-ubuntu-24.04-frontend-wasm-cargo-${{ hashFiles('**/Cargo.lock') }}
 
   test-archive-a-shard-1:
-    uses: ./.github/workflows/run-nextest-archives.yml
+    # Preserve the existing required check and shard-count artifact.
+    name: test-archive-a-shard-1 / Default-feature tests (Archive A)
     needs: [preflight, build-test-archive-a]
     if: >-
       ${{
@@ -1476,16 +2079,26 @@ jobs:
         && needs.preflight.outputs.rust_required == 'true'
         && needs['build-test-archive-a'].result == 'success'
       }}
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
-    with:
-      label: Archive A
-      count_label: a-1
-      archive_label: a
-      filterset: "all()"
-      partition: "hash:1/1"
-      security_sweep_samples_json: ${{ needs.preflight.outputs.security_sweep_samples_json || '[]' }}
-
+    steps:
+      - name: Check Archive A library test coverage
+        env:
+          EXPECTED: ${{ needs.build-test-archive-a.outputs.lib_expected }}
+          EXECUTED: ${{ needs.build-test-archive-a.outputs.lib_executed }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED" =~ ^[1-9][0-9]*$ && "$EXPECTED" == "$EXECUTED" ]]
+          echo "worker=a-1 filter=all() partition=hash:1/1 run=${EXECUTED}"
+          echo "$EXECUTED" > shard-count-a-1.txt
+      - name: Upload Archive A count
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: shard-count-a-1
+          path: shard-count-a-1.txt
+          retention-days: 1
+          if-no-files-found: error
 
   test-archive-b-shard-1:
     uses: ./.github/workflows/run-nextest-archives.yml
@@ -1548,6 +2161,28 @@ jobs:
       label: Archive D
       count_label: d-1
       archive_label: d
+      filterset: "all()"
+      partition: "hash:1/1"
+      security_sweep_samples_json: ${{ needs.preflight.outputs.security_sweep_samples_json || '[]' }}
+
+
+  test-archive-e-shard-1:
+    uses: ./.github/workflows/run-nextest-archives.yml
+    needs: [preflight, build-test-archive-e]
+    if: >-
+      ${{
+        always()
+        && needs.preflight.result == 'success'
+        && needs.preflight.outputs.fast_pass != 'true'
+        && needs.preflight.outputs.rust_required == 'true'
+        && needs['build-test-archive-e'].result == 'success'
+      }}
+    permissions:
+      contents: read
+    with:
+      label: Archive E
+      count_label: e-1
+      archive_label: e
       filterset: "all()"
       partition: "hash:1/1"
       security_sweep_samples_json: ${{ needs.preflight.outputs.security_sweep_samples_json || '[]' }}
@@ -1686,8 +2321,18 @@ jobs:
             exit 1
           fi
 
+      - name: Upload promotion tree evidence
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-regression-promotion-v1-${{ github.event.pull_request.number }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/workflow-promotion/verdict.json
+          if-no-files-found: error
+          retention-days: 7
+
   build-and-test:
-    name: Build & Test
+    # A skipped check can satisfy branch protection. Only Ready and non-PR runs use its name.
+    name: ${{ github.event.pull_request.draft == true && 'Draft Build & Test' || 'Build & Test' }}
     runs-on: ubuntu-latest
     # [#3284] 러너 hang 을 실패로 드러내는 상한 (성능 목표 아님) — 실험 종료 후에도 유지
     timeout-minutes: 45
@@ -1697,16 +2342,18 @@ jobs:
       - build-test-archive-b
       - build-test-archive-c
       - build-test-archive-d
+      - build-test-archive-e
       - test-archive-a-shard-1
       - test-archive-b-shard-1
       - test-archive-c-shard-1
       - test-archive-d-shard-1
+      - test-archive-e-shard-1
       - lint
       - native-skia-tests
       - frontend-unit-gates
       - frontend-package-gates
       - workflow-promotion-preflight
-    if: ${{ always() }}
+    if: ${{ always() && github.event.pull_request.draft != true }}
     permissions:
       contents: read
 
@@ -1720,8 +2367,9 @@ jobs:
             && needs['test-archive-b-shard-1'].result == 'success'
             && needs['test-archive-c-shard-1'].result == 'success'
             && needs['test-archive-d-shard-1'].result == 'success'
+            && needs['test-archive-e-shard-1'].result == 'success'
           }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: archive-expected-${{ github.run_id }}-a
           path: archive-expected-a
@@ -1734,8 +2382,9 @@ jobs:
             && needs['test-archive-b-shard-1'].result == 'success'
             && needs['test-archive-c-shard-1'].result == 'success'
             && needs['test-archive-d-shard-1'].result == 'success'
+            && needs['test-archive-e-shard-1'].result == 'success'
           }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: archive-expected-${{ github.run_id }}-b
           path: archive-expected-b
@@ -1748,8 +2397,9 @@ jobs:
             && needs['test-archive-b-shard-1'].result == 'success'
             && needs['test-archive-c-shard-1'].result == 'success'
             && needs['test-archive-d-shard-1'].result == 'success'
+            && needs['test-archive-e-shard-1'].result == 'success'
           }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: archive-expected-${{ github.run_id }}-c
           path: archive-expected-c
@@ -1763,11 +2413,27 @@ jobs:
             && needs['test-archive-b-shard-1'].result == 'success'
             && needs['test-archive-c-shard-1'].result == 'success'
             && needs['test-archive-d-shard-1'].result == 'success'
+            && needs['test-archive-e-shard-1'].result == 'success'
           }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: archive-expected-${{ github.run_id }}-d
           path: archive-expected-d
+      - name: Download archive E expected count
+        if: >-
+          ${{
+            needs.preflight.outputs.fast_pass != 'true'
+            && needs.preflight.outputs.rust_required == 'true'
+            && needs['test-archive-a-shard-1'].result == 'success'
+            && needs['test-archive-b-shard-1'].result == 'success'
+            && needs['test-archive-c-shard-1'].result == 'success'
+            && needs['test-archive-d-shard-1'].result == 'success'
+            && needs['test-archive-e-shard-1'].result == 'success'
+          }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: archive-expected-${{ github.run_id }}-e
+          path: archive-expected-e
       - name: Download shard counts
         if: >-
           ${{
@@ -1777,8 +2443,9 @@ jobs:
             && needs['test-archive-b-shard-1'].result == 'success'
             && needs['test-archive-c-shard-1'].result == 'success'
             && needs['test-archive-d-shard-1'].result == 'success'
+            && needs['test-archive-e-shard-1'].result == 'success'
           }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: shard-count-*
           path: shard-counts
@@ -1791,17 +2458,20 @@ jobs:
             && needs['test-archive-b-shard-1'].result == 'success'
             && needs['test-archive-c-shard-1'].result == 'success'
             && needs['test-archive-d-shard-1'].result == 'success'
+            && needs['test-archive-e-shard-1'].result == 'success'
           }}
         run: |
           read -r expected_a < archive-expected-a/archive-expected-total.txt
           read -r expected_b < archive-expected-b/archive-expected-total.txt
           read -r expected_c < archive-expected-c/archive-expected-total.txt
           read -r expected_d < archive-expected-d/archive-expected-total.txt
+          read -r expected_e < archive-expected-e/archive-expected-total.txt
           read -r a1 < shard-counts/shard-count-a-1/shard-count-a-1.txt
           read -r b1 < shard-counts/shard-count-b-1/shard-count-b-1.txt
           read -r c1 < shard-counts/shard-count-c-1/shard-count-c-1.txt
           read -r d1 < shard-counts/shard-count-d-1/shard-count-d-1.txt
-          if ! [[ "$expected_a" =~ ^[0-9]+$ && "$expected_b" =~ ^[0-9]+$ && "$expected_c" =~ ^[0-9]+$ && "$expected_d" =~ ^[0-9]+$ && "$a1" =~ ^[0-9]+$ && "$b1" =~ ^[0-9]+$ && "$c1" =~ ^[0-9]+$ && "$d1" =~ ^[0-9]+$ ]]; then
+          read -r e1 < shard-counts/shard-count-e-1/shard-count-e-1.txt
+          if ! [[ "$expected_a" =~ ^[0-9]+$ && "$expected_b" =~ ^[0-9]+$ && "$expected_c" =~ ^[0-9]+$ && "$expected_d" =~ ^[0-9]+$ && "$expected_e" =~ ^[0-9]+$ && "$a1" =~ ^[0-9]+$ && "$b1" =~ ^[0-9]+$ && "$c1" =~ ^[0-9]+$ && "$d1" =~ ^[0-9]+$ && "$e1" =~ ^[0-9]+$ ]]; then
             echo "::error::archive expected counts and shard counts must be non-negative integers"
             exit 1
           fi
@@ -1821,22 +2491,32 @@ jobs:
             echo "::error::Archive D shard total mismatch: $d1 != $expected_d"
             exit 1
           fi
-          printf 'archive_total=%s shard_total=%s\n' "$((expected_a + expected_b + expected_c + expected_d))" "$((a1 + b1 + c1 + d1))"
+          if (( e1 != expected_e )); then
+            echo "::error::Archive E shard total mismatch: $e1 != $expected_e"
+            exit 1
+          fi
+          printf 'archive_total=%s shard_total=%s\n' "$((expected_a + expected_b + expected_c + expected_d + expected_e))" "$((a1 + b1 + c1 + d1 + e1))"
       - name: Check Build & Test worker results
         env:
           PREFLIGHT_RESULT: ${{ needs.preflight.result }}
           FAST_PASS: ${{ needs.preflight.outputs.fast_pass }}
           RUST_REQUIRED: ${{ needs.preflight.outputs.rust_required }}
           NATIVE_SKIA_REQUIRED: ${{ needs.preflight.outputs.native_skia_required }}
+          NATIVE_SKIA_REUSE_RUN_ID: ${{ needs.preflight.outputs.native_skia_reuse_run_id }}
+          RELEASE_REGRESSION_RUN_ID: ${{ needs.preflight.outputs.release_regression_run_id }}
+          RELEASE_REGRESSION_ATTEMPT: ${{ needs.preflight.outputs.release_regression_attempt }}
+          RELEASE_REGRESSION_TREE: ${{ needs.preflight.outputs.release_regression_tree }}
           FRONTEND_MODE: ${{ needs.preflight.outputs.frontend_mode }}
           BUILD_ARCHIVE_A_RESULT: ${{ needs['build-test-archive-a'].result }}
           BUILD_ARCHIVE_B_RESULT: ${{ needs['build-test-archive-b'].result }}
           BUILD_ARCHIVE_C_RESULT: ${{ needs['build-test-archive-c'].result }}
           BUILD_ARCHIVE_D_RESULT: ${{ needs['build-test-archive-d'].result }}
+          BUILD_ARCHIVE_E_RESULT: ${{ needs['build-test-archive-e'].result }}
           TEST_ARCHIVE_A_1_RESULT: ${{ needs['test-archive-a-shard-1'].result }}
           TEST_ARCHIVE_B_1_RESULT: ${{ needs['test-archive-b-shard-1'].result }}
           TEST_ARCHIVE_C_1_RESULT: ${{ needs['test-archive-c-shard-1'].result }}
           TEST_ARCHIVE_D_1_RESULT: ${{ needs['test-archive-d-shard-1'].result }}
+          TEST_ARCHIVE_E_1_RESULT: ${{ needs['test-archive-e-shard-1'].result }}
           LINT_RESULT: ${{ needs.lint.result }}
           NATIVE_SKIA_RESULT: ${{ needs['native-skia-tests'].result }}
           FRONTEND_UNIT_RESULT: ${{ needs['frontend-unit-gates'].result }}
@@ -1860,22 +2540,47 @@ jobs:
             echo "::error::CI preflight did not succeed: ${PREFLIGHT_RESULT}"
             exit 1
           fi
+          rust_results="${LINT_RESULT}/${BUILD_ARCHIVE_A_RESULT}/${BUILD_ARCHIVE_B_RESULT}/${BUILD_ARCHIVE_C_RESULT}/${BUILD_ARCHIVE_D_RESULT}/${BUILD_ARCHIVE_E_RESULT}/${TEST_ARCHIVE_A_1_RESULT}/${TEST_ARCHIVE_B_1_RESULT}/${TEST_ARCHIVE_C_1_RESULT}/${TEST_ARCHIVE_D_1_RESULT}/${TEST_ARCHIVE_E_1_RESULT}"
+          if [[ -n "${RELEASE_REGRESSION_RUN_ID:-}" ]]; then
+            if [[ ( "${CANONICAL_PROMOTION}" == "true" || ( "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == refs/tags/v* ) ) \
+                && "${FAST_PASS}" == "true" \
+                && "${RELEASE_REGRESSION_RUN_ID}" =~ ^[1-9][0-9]*$ \
+                && "${RELEASE_REGRESSION_ATTEMPT}" =~ ^[1-9][0-9]*$ \
+                && "${RELEASE_REGRESSION_TREE}" =~ ^[0-9a-f]{40}$ \
+                && "${rust_results}" == "skipped/skipped/skipped/skipped/skipped/skipped/skipped/skipped/skipped/skipped/skipped" \
+                && "${NATIVE_SKIA_RESULT}/${FRONTEND_UNIT_RESULT}/${FRONTEND_PACKAGE_RESULT}" == "skipped/skipped/skipped" ]]; then
+              echo "Reused devel regression run ${RELEASE_REGRESSION_RUN_ID}, attempt ${RELEASE_REGRESSION_ATTEMPT}, tree ${RELEASE_REGRESSION_TREE}."
+              exit 0
+            fi
+            echo "::error::Invalid release regression reuse state."
+            exit 1
+          fi
           if [[ "${FAST_PASS}" == "true" ]]; then
             echo "CI preflight fast-pass accepted."
             exit 0
           fi
           failed=0
-          rust_results="${LINT_RESULT}/${BUILD_ARCHIVE_A_RESULT}/${BUILD_ARCHIVE_B_RESULT}/${BUILD_ARCHIVE_C_RESULT}/${BUILD_ARCHIVE_D_RESULT}/${TEST_ARCHIVE_A_1_RESULT}/${TEST_ARCHIVE_B_1_RESULT}/${TEST_ARCHIVE_C_1_RESULT}/${TEST_ARCHIVE_D_1_RESULT}"
           case "${RUST_REQUIRED}" in
-            true) [[ "$rust_results" == "success/success/success/success/success/success/success/success/success" ]] || { echo "::error::Rust lane expected success for lint/four builders/four workers, got: $rust_results"; failed=1; } ;;
-            false) [[ "$rust_results" == "skipped/skipped/skipped/skipped/skipped/skipped/skipped/skipped/skipped" ]] || { echo "::error::Rust lane expected skipped, got: $rust_results"; failed=1; } ;;
+            true) [[ "$rust_results" == "success/success/success/success/success/success/success/success/success/success/success" ]] || { echo "::error::Rust lane expected success for lint/five builders/five workers, got: $rust_results"; failed=1; } ;;
+            false) [[ "$rust_results" == "skipped/skipped/skipped/skipped/skipped/skipped/skipped/skipped/skipped/skipped/skipped" ]] || { echo "::error::Rust lane expected skipped, got: $rust_results"; failed=1; } ;;
             *) echo "::error::Unknown rust_required: ${RUST_REQUIRED}"; failed=1 ;;
           esac
-          case "${NATIVE_SKIA_REQUIRED}" in
-            true) [[ "${NATIVE_SKIA_RESULT}" == "success" ]] || { echo "::error::Native Skia lane expected success, got: ${NATIVE_SKIA_RESULT}"; failed=1; } ;;
-            false) [[ "${NATIVE_SKIA_RESULT}" == "skipped" ]] || { echo "::error::Native Skia lane expected skipped, got: ${NATIVE_SKIA_RESULT}"; failed=1; } ;;
-            *) echo "::error::Unknown native_skia_required: ${NATIVE_SKIA_REQUIRED}"; failed=1 ;;
-          esac
+          if [[ -n "${NATIVE_SKIA_REUSE_RUN_ID}" ]]; then
+            if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == refs/tags/v* \
+                && "${NATIVE_SKIA_REUSE_RUN_ID}" =~ ^[1-9][0-9]*$ \
+                && "${NATIVE_SKIA_REQUIRED}/${NATIVE_SKIA_RESULT}" == "true/skipped" ]]; then
+              echo "Native Skia evidence reused from promotion CI run ${NATIVE_SKIA_REUSE_RUN_ID}."
+            else
+              echo "::error::Invalid Native Skia promotion reuse state."
+              failed=1
+            fi
+          else
+            case "${NATIVE_SKIA_REQUIRED}" in
+              true) [[ "${NATIVE_SKIA_RESULT}" == "success" ]] || { echo "::error::Native Skia lane expected success, got: ${NATIVE_SKIA_RESULT}"; failed=1; } ;;
+              false) [[ "${NATIVE_SKIA_RESULT}" == "skipped" ]] || { echo "::error::Native Skia lane expected skipped, got: ${NATIVE_SKIA_RESULT}"; failed=1; } ;;
+              *) echo "::error::Unknown native_skia_required: ${NATIVE_SKIA_REQUIRED}"; failed=1 ;;
+            esac
+          fi
           case "${FRONTEND_MODE}" in
             none) [[ "${FRONTEND_UNIT_RESULT}/${FRONTEND_PACKAGE_RESULT}" == "skipped/skipped" ]] || { echo "::error::Frontend none lane expected skipped/skipped"; failed=1; } ;;
             unit) [[ "${FRONTEND_UNIT_RESULT}/${FRONTEND_PACKAGE_RESULT}" == "success/skipped" ]] || { echo "::error::Frontend unit lane expected success/skipped"; failed=1; } ;;
@@ -1885,7 +2590,7 @@ jobs:
           exit "$failed"
   wasm-build:
     name: WASM Build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # [#3284] 러너 hang 을 실패로 드러내는 상한 (성능 목표 아님) — 실험 종료 후에도 유지
     timeout-minutes: 30
     permissions:
@@ -1919,9 +2624,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-wasm-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-ubuntu-24.04-wasm-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-wasm-
+            ${{ runner.os }}-ubuntu-24.04-wasm-
 
       - name: Build WASM
         run: wasm-pack build --target web --release
